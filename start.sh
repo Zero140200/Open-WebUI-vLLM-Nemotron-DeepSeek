@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-case "${MODEL_PROFILE:-deepseek}" in
- deepseek) MODEL_ID="${MODEL_ID:-casperhansen/deepseek-r1-distill-qwen-32b-awq}";;
- nemotron) MODEL_ID="${MODEL_ID:-nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4}";;
- *) echo "Invalid MODEL_PROFILE" >&2; exit 2;;
-esac
+export MODEL_PROFILE="${MODEL_PROFILE:-deepseek}"
+case "$MODEL_PROFILE" in deepseek|nemotron) ;; *) echo "Invalid MODEL_PROFILE" >&2; exit 2;; esac
 mkdir -p "$DATA_DIR" "$HF_HOME"
 # Persist generated secrets across pod restarts; never print them.
 umask 077
@@ -24,14 +21,22 @@ load_secret() {
 }
 load_secret WEBUI_SECRET_KEY
 load_secret OPENAI_API_KEY
+# Force one internal router connection for both models.
+export OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1
+export OPENAI_API_BASE_URLS="$OPENAI_API_BASE_URL"
+export OPENAI_API_KEYS="$OPENAI_API_KEY"
+export AIOHTTP_CLIENT_TIMEOUT="${AIOHTTP_CLIENT_TIMEOUT:-3600}"
 umask 022
 pids=()
 trap 'for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait || true' EXIT
 trap 'exit 143' TERM INT
+/opt/webui/bin/python -m uvicorn model_router:app --app-dir /opt/router --host 127.0.0.1 --port 8000 & pids+=("$!")
+for ((i=0; i<60; i++)); do
+  if curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
+  kill -0 "${pids[0]}" 2>/dev/null || exit 1
+  sleep 1
+done
+curl -fsS http://127.0.0.1:8000/health >/dev/null
 /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
-args=(--host 127.0.0.1 --port 8000 --served-model-name "$MODEL_PROFILE" --api-key "$OPENAI_API_KEY" --max-model-len "${MODEL_CONTEXT:-8192}" --gpu-memory-utilization "${GPU_MEMORY_UTILIZATION:-0.85}")
-if [[ "$MODEL_PROFILE" == nemotron ]]; then args+=(--moe-backend marlin --reasoning-parser nemotron_v3); else args+=(--reasoning-parser deepseek_r1); fi
-if [[ -n "${MODEL_REVISION:-}" ]]; then args+=(--revision "$MODEL_REVISION"); fi
-vllm serve "$MODEL_ID" "${args[@]}" & pids+=("$!")
 wait -n "${pids[@]}"
 exit 1
