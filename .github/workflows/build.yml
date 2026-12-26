@@ -18,6 +18,8 @@ jobs:
       - run: docker run --rm --entrypoint bash stack:ci -c 'command -v vllm && /opt/webui/bin/python -c "import open_webui"'
       - name: Test model discovery and switching (CPU mock workers)
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_router.py
+      - name: Test Qdrant snapshot and restore with a real vector
+        run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_qdrant_service.py
       - name: Verify inference dependencies and CLI
         run: |
           docker run --rm --entrypoint bash stack:ci -c 'set -e; command -v gcc; command -v g++; command -v ffmpeg; command -v vllm; echo "GPU CLI initialization deferred to GPU runtime"'
