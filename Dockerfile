@@ -1,4 +1,4 @@
-FROM vllm/vllm-openai:v0.10.2
+FROM vllm/vllm-openai:v0.27.1
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends curl tini python3-venv && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/webui && /opt/webui/bin/pip install --no-cache-dir open-webui==0.6.32
