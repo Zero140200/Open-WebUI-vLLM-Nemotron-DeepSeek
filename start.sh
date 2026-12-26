@@ -5,9 +5,26 @@ case "${MODEL_PROFILE:-deepseek}" in
  nemotron) MODEL_ID="${MODEL_ID:-nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4}";;
  *) echo "Invalid MODEL_PROFILE" >&2; exit 2;;
 esac
-: "${WEBUI_SECRET_KEY:?Set a persistent secret}"
-: "${OPENAI_API_KEY:?Set a private inference key}"
 mkdir -p "$DATA_DIR" "$HF_HOME"
+# Persist generated secrets across pod restarts; never print them.
+umask 077
+mkdir -p "$DATA_DIR/.secrets"
+chmod 700 "$DATA_DIR/.secrets"
+load_secret() {
+  local name="$1" file="$DATA_DIR/.secrets/$1" value
+  value="${!name:-}"
+  if [[ -z "$value" || "$value" == REPLACE_WITH_PRIVATE_* ]]; then
+    if [[ ! -s "$file" ]]; then
+      /opt/webui/bin/python -c 'import secrets; print(secrets.token_hex(32))' > "$file"
+    fi
+    value="$(cat "$file")"
+  fi
+  printf -v "$name" '%s' "$value"
+  export "$name"
+}
+load_secret WEBUI_SECRET_KEY
+load_secret OPENAI_API_KEY
+umask 022
 pids=()
 trap 'for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait || true' EXIT
 trap 'exit 143' TERM INT
