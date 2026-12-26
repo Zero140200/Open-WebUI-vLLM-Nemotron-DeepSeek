@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 case "${MODEL_PROFILE:-deepseek}" in
- deepseek) MODEL_ID="${MODEL_ID:-deepseek-ai/DeepSeek-R1-Distill-Qwen-14B}";;
- nemotron) MODEL_ID="${MODEL_ID:-nvidia/Llama-3.1-Nemotron-Nano-8B-v1}";;
+ deepseek) MODEL_ID="${MODEL_ID:-casperhansen/deepseek-r1-distill-qwen-32b-awq}";;
+ nemotron) MODEL_ID="${MODEL_ID:-nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4}";;
  *) echo "Invalid MODEL_PROFILE" >&2; exit 2;;
 esac
 : "${WEBUI_SECRET_KEY:?Set a persistent secret}"
@@ -13,6 +13,7 @@ trap 'for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait || tru
 trap 'exit 143' TERM INT
 /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
 args=(--host 127.0.0.1 --port 8000 --served-model-name "$MODEL_PROFILE" --api-key "$OPENAI_API_KEY" --max-model-len "${MODEL_CONTEXT:-8192}" --gpu-memory-utilization "${GPU_MEMORY_UTILIZATION:-0.85}")
+if [[ "$MODEL_PROFILE" == nemotron ]]; then args+=(--moe-backend marlin --reasoning-parser nemotron_v3); else args+=(--reasoning-parser deepseek_r1); fi
 if [[ -n "${MODEL_REVISION:-}" ]]; then args+=(--revision "$MODEL_REVISION"); fi
 vllm serve "$MODEL_ID" "${args[@]}" & pids+=("$!")
 wait -n "${pids[@]}"
