@@ -1,0 +1,28 @@
+name: Build candidate
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n start.sh
+      - run: docker build -t stack:ci .
+      - run: docker run --rm --entrypoint /opt/webui/bin/pip stack:ci check
+      - run: docker run --rm --entrypoint bash stack:ci -c 'command -v vllm && /opt/webui/bin/python -c "import open_webui"'
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker tag stack:ci "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          docker tag stack:ci "$image:candidate"
+          docker push "$image:candidate"
