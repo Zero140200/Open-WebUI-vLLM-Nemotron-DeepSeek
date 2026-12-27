@@ -22,6 +22,10 @@ COPY qdrant_service.py /opt/router/qdrant_service.py
 COPY postgres_service.py /opt/router/postgres_service.py
 COPY start.sh /usr/local/bin/start-stack
 COPY model_router.py /opt/router/model_router.py
+# Isolate agent dependencies from Open WebUI and vLLM's Python environments.
+COPY agent-requirements.txt /opt/agent-requirements.txt
+RUN python3 -m venv /opt/agent && /opt/agent/bin/pip install --no-cache-dir -r /opt/agent-requirements.txt && /opt/agent/bin/pip check
+COPY agent_service.py /opt/agent-app/agent_service.py
 COPY retrieval_models.py /opt/router/retrieval_models.py
 RUN printf '#!/bin/sh\nexec /opt/webui/bin/python /opt/router/retrieval_models.py "$@"\n' > /usr/local/bin/check-retrieval && chmod 755 /usr/local/bin/check-retrieval
 COPY prompts /opt/evidence/prompts
@@ -31,6 +35,7 @@ RUN chmod 755 /usr/local/bin/start-stack && /opt/webui/bin/python -c "import fas
 ENV DATA_DIR=/workspace/webui HF_HOME=/workspace/huggingface ENABLE_OLLAMA_API=false WEBUI_AUTH=true OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1 ENABLE_PERSISTENT_CONFIG=false VECTOR_DB=qdrant QDRANT_URI=http://127.0.0.1:6333 QDRANT_ON_DISK=true ENABLE_QDRANT_MULTITENANCY_MODE=true QDRANT_TIMEOUT=60 APP_DB=postgresql
 # Pinned Open WebUI 0.6.32 uses these RAG_* config keys. Keep the WebUI CPU-only.
 ENV RAG_EMBEDDING_ENGINE="" RAG_EMBEDDING_MODEL=BAAI/bge-m3 RAG_EMBEDDING_MODEL_AUTO_UPDATE=false RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE=false RAG_RERANKING_ENGINE="" RAG_RERANKING_MODEL=BAAI/bge-reranker-v2-m3 RAG_RERANKING_MODEL_AUTO_UPDATE=false RAG_RERANKING_MODEL_TRUST_REMOTE_CODE=false ENABLE_RAG_HYBRID_SEARCH=true RAG_TOP_K=10 RAG_TOP_K_RERANKER=5 RAG_EMBEDDING_BATCH_SIZE=4 USE_CUDA_DOCKER=false HF_HUB_DOWNLOAD_TIMEOUT=180
+ENV ENABLE_LANGGRAPH=true AGENT_REVIEW_TOKENS=3072 AGENT_FINAL_TOKENS=3072 AGENT_STAGE_TIMEOUT=3600 AGENT_WORKFLOW_TIMEOUT=3600 AGENT_MAX_INPUT_BYTES=160000
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=1200s CMD (test "$APP_DB" != postgresql || (test -f /run/postgres-stack.ready && pg_isready -q -h 127.0.0.1 -p 5432 -U openwebui -d openwebui)) && (test "$VECTOR_DB" != qdrant || (test -f /run/qdrant-stack.ready && curl -fsS http://127.0.0.1:6333/readyz)) && curl -fsS http://127.0.0.1:8000/health && curl -fsS http://127.0.0.1:8080/health || exit 1
 ENTRYPOINT ["/usr/bin/tini","-s","--","/usr/local/bin/start-stack"]
