@@ -22,6 +22,9 @@ COPY qdrant_service.py /opt/router/qdrant_service.py
 COPY postgres_service.py /opt/router/postgres_service.py
 COPY start.sh /usr/local/bin/start-stack
 COPY model_router.py /opt/router/model_router.py
+COPY prompts /opt/evidence/prompts
+COPY evaluations /opt/evidence/evaluations
+RUN chmod 755 /opt/evidence/evaluations/run.py && ln -s /opt/evidence/evaluations/run.py /usr/local/bin/evaluate-evidence
 RUN chmod 755 /usr/local/bin/start-stack && /opt/webui/bin/python -c "import fastapi, httpx, uvicorn, qdrant_client, psycopg2" && /opt/qdrant/qdrant --version && pg_dump --version
 ENV DATA_DIR=/workspace/webui HF_HOME=/workspace/huggingface ENABLE_OLLAMA_API=false WEBUI_AUTH=true OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1 ENABLE_PERSISTENT_CONFIG=false VECTOR_DB=qdrant QDRANT_URI=http://127.0.0.1:6333 QDRANT_ON_DISK=true ENABLE_QDRANT_MULTITENANCY_MODE=true QDRANT_TIMEOUT=60 APP_DB=postgresql
 EXPOSE 8080

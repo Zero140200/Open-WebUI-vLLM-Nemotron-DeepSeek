@@ -13,9 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash -n start.sh
+      - name: Validate synthetic evidence evaluation harness (offline)
+        run: python3 -B tests/test_evaluation.py
       - run: docker build -t stack:ci .
       - run: docker run --rm --entrypoint /opt/webui/bin/pip stack:ci check
       - run: docker run --rm --entrypoint bash stack:ci -c 'command -v vllm && /opt/webui/bin/python -c "import open_webui"'
+      - name: Verify bundled evidence evaluation CLI
+        run: docker run --rm --entrypoint evaluate-evidence stack:ci --help
       - name: Test model discovery and switching (CPU mock workers)
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_router.py
       - name: Test Qdrant snapshot and restore with a real vector

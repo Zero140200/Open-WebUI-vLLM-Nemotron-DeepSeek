@@ -40,3 +40,34 @@ Existing SQLite data is preserved but not automatically migrated to PostgreSQL. 
 ## Verification
 
 The build runs real CPU-only PostgreSQL connector/migration/backup/restore and Qdrant insert/snapshot/restore integration tests, dependency checks and a no-GPU mocked worker test for discovery, authentication, switching, streaming, failure recovery and shutdown. That test does not validate real inference or VRAM compatibility. Before using for important workloads, use the deployed GPU to send a short prompt to DeepSeek, switch to Nemotron and send a short prompt, then switch back to DeepSeek. Both aliases must remain visible throughout. Review the container logs for model-specific initialization errors and successful responses.
+
+
+## Evidence-grounded research and regression testing
+
+The base models remain unchanged and selectable. Configure optional research presets in Open WebUI so ordinary chats and internal title/query generation are not globally modified:
+
+1. In Workspace > Models, create two custom models, e.g. **DeepSeek Evidence Review** (base: `deepseek`) and **Nemotron Evidence Review** (base: `nemotron`). The custom models use the existing workers; no additional checkpoints or GPU are required.
+2. Copy [the evidence-review system prompt](prompts/evidence-review.md) to each preset's System Prompt field. Save the models; open a fresh conversation to test. If the selected checkpoint/template does not support the system role, leave the preset prompt empty and prepend the instructions to your first user message instead. Do not change the router or global defaults to work around prompt-role errors.
+3. Create a private Knowledge collection in Workspace > Knowledge and upload original sources. Attach the appropriate collection to the evidence preset or select it in a chat. Qdrant stores embeddings; PostgreSQL stores application records; neither database establishes the accuracy of a retrieved passage. Reindex if switching from Chroma. Check that retrieval surfaces the correct source, actual printed page or labeled exhibit, and surrounding context before relying on citations. If an excerpt is absent or OCR is unreliable, request a source rather than guessing. Keep credentials, source records, and evaluations out of this public repository.
+4. Independently ask the other model to analyze the same sources, then supply the first draft with [the independent-review prompt](prompts/independent-review.md). Check disputed claims against original materials. Model agreement does not establish truth, and a model's output does not replace review by a qualified expert.
+5. Keep existing context and sampling defaults until you measure performance; a larger context or lower sampling temperature is not proof of greater accuracy. Reserve enough context for retrieved excerpts and the final answer as well as reasoning tokens.
+
+### Synthetic regression runner
+
+The image includes a no-extra-dependency CLI, `evaluate-evidence`. Run it in the running container's terminal (do not expose router port 8000). It uses the existing private router key, either from the environment or from the persisted secrets file. If a custom key was injected at startup but is absent from terminal environment, supply it privately through the environment; never paste keys in chat or logs.
+
+```bash
+# Guided tests for both aliases (5 cases per alias, one model loaded at a time).
+evaluate-evidence --model both --mode guided
+
+# Compare baseline and guided answers using identical questions and output limits.
+# This runs 20 requests and may take a while; avoid running concurrently with active chats.
+evaluate-evidence --model both --mode both
+
+# Optional: use a user-role instruction instead if a checkpoint rejects system messages.
+evaluate-evidence --model deepseek --mode guided --prompt-role user
+```
+
+The default output-token cap is 4096 (reasoning tokens may count toward the cap). Adjust `--max-tokens` within the deployed context if responses are truncated. A long model load or generation can take minutes; the runner defaults to a 3600-second HTTP timeout and honors router limits. It writes final answers, elapsed times, finish reasons, usage (if reported), prompt fingerprint, and review rubric incrementally to a uniquely named private JSONL file under `/workspace/evaluations`. It does not persist hidden reasoning or API keys. Results are not written to the application's database schema. Open WebUI chats and research presets remain managed by the application's PostgreSQL database.
+
+The fixtures are synthetic and contain no private case records. All responses require human assessment against the included rubric. Score each criterion as met/not met, record supporting passages, and compare guided versus baseline results and both model aliases. A completed response is not a semantic pass. An error, truncated generation, or missing answer exits nonzero; review the results and container logs. The offline CI tests validate fixture and harness behavior, not actual model accuracy. The direct-router harness does not exercise Open WebUI retrieval, OCR, or citation display: additionally validate those with a private test collection containing known source labels, and check that answers abstain when the collection lacks the answer. No public web access or external model judges are required.
