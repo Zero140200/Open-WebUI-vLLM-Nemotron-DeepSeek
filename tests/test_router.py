@@ -3,6 +3,8 @@ import json
 import os
 import socket
 import sys
+import subprocess
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -22,10 +24,16 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "worker":
             self.wfile.write(content)
 
         def do_GET(self):
-            self.reply(json.dumps({"data": [{"id": alias}]}).encode(), "application/json")
+            if alias == "langgraph-evidence" and self.path == "/health":
+                self.reply(json.dumps({"workflow": alias}).encode(), "application/json")
+            else:
+                self.reply(json.dumps({"data": [{"id": alias}]}).encode(), "application/json")
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if alias == "langgraph-evidence" and self.headers.get("Authorization") != "Bearer test-only":
+                self.send_error(401)
+                return
             if body["model"] != alias:
                 self.send_error(400)
                 return
@@ -76,6 +84,42 @@ class RouterTest(unittest.TestCase):
             self.assertNotEqual(first["pid"], second["pid"])
             self.assertEqual(len(client.get("/v1/models", headers=auth).json()["data"]), 2)
         self.assertIsNone(router.worker.proc)
+
+    def test_agent_discovery_proxy_stream_no_gpu_worker(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        auth = {"Authorization": "Bearer test-only"}
+        alias = "langgraph-evidence"
+        proc = subprocess.Popen([sys.executable, __file__, "worker", alias, str(port)])
+        try:
+            for _ in range(100):
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                self.fail("mock agent did not start")
+            with patch.object(router, "AGENT_UPSTREAM", f"http://127.0.0.1:{port}"), \
+                 patch.dict(os.environ, {"ENABLE_LANGGRAPH": "true", "APP_DB": "postgresql"}), \
+                 patch.object(router.worker, "ensure", side_effect=AssertionError("Agent proxy must not acquire a worker")), \
+                 TestClient(router.app) as client:
+                self.assertEqual(client.get("/v1/models").status_code, 401)
+                ids = {row["id"] for row in client.get("/v1/models", headers=auth).json()["data"]}
+                self.assertEqual(ids, {"deepseek", "nemotron", alias})
+                self.assertEqual(client.get(f"/v1/models/{alias}", headers=auth).status_code, 200)
+                url = "/v1/chat/completions"
+                response = client.post(url, headers=auth, json={"model": alias})
+                self.assertEqual(response.json()["model"], alias)
+                with client.stream("POST", url, headers=auth, json={"model": alias, "stream": True}) as response:
+                    self.assertIn("[DONE]", response.read().decode())
+                self.assertEqual(client.post("/v1/completions", headers=auth, json={"model": alias}).status_code, 400)
+                with patch.dict(os.environ, {"ENABLE_LANGGRAPH": "false"}):
+                    self.assertEqual(client.post(url, headers=auth, json={"model": alias}).status_code, 503)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
 
 
 if __name__ == "__main__":
