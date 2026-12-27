@@ -89,7 +89,7 @@ class Service:
             atomic_copy(self.latest, restore_local)
             command += ["--storage-snapshot", str(restore_local)]
         env = {k: v for k, v in os.environ.items() if k not in {
-            "OPENAI_API_KEY", "OPENAI_API_KEYS", "WEBUI_SECRET_KEY"
+            "OPENAI_API_KEY", "OPENAI_API_KEYS", "WEBUI_SECRET_KEY", "POSTGRES_PASSWORD", "DATABASE_URL"
         }}
         env.update({
             "RUN_MODE": "production",

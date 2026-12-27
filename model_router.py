@@ -102,7 +102,7 @@ class Worker:
         try:
             # The router authenticates; worker is private loopback only. Never put secrets in argv.
             env = {k: v for k, v in os.environ.items()
-                   if k not in {"OPENAI_API_KEY", "OPENAI_API_KEYS", "VLLM_API_KEY", "WEBUI_SECRET_KEY", "QDRANT_API_KEY"}}
+                   if k not in {"OPENAI_API_KEY", "OPENAI_API_KEYS", "VLLM_API_KEY", "WEBUI_SECRET_KEY", "QDRANT_API_KEY", "POSTGRES_PASSWORD", "DATABASE_URL"}}
             self.proc = await asyncio.create_subprocess_exec(
                 *worker_command(alias), env=env, start_new_session=True
             )

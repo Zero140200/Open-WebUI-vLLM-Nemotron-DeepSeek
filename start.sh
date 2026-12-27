@@ -21,6 +21,17 @@ load_secret() {
 }
 load_secret WEBUI_SECRET_KEY
 load_secret OPENAI_API_KEY
+export APP_DB="${APP_DB:-postgresql}"
+unset DATABASE_TYPE DATABASE_USER DATABASE_PASSWORD DATABASE_HOST DATABASE_PORT DATABASE_NAME
+case "$APP_DB" in
+  postgresql)
+    load_secret POSTGRES_PASSWORD
+    export DATABASE_URL="$(/opt/webui/bin/python -c 'import os, urllib.parse; print("postgresql://openwebui:" + urllib.parse.quote(os.environ["POSTGRES_PASSWORD"], safe="") + "@127.0.0.1:5432/openwebui")')"
+    export PG_READY_FILE=/run/postgres-stack.ready
+    ;;
+  sqlite) unset DATABASE_URL; echo "Using SQLite rollback mode" ;;
+  *) echo "Unsupported APP_DB; use postgresql or sqlite" >&2; exit 2 ;;
+esac
 export VECTOR_DB="${VECTOR_DB:-qdrant}"
 case "$VECTOR_DB" in
   qdrant)
@@ -38,21 +49,31 @@ export OPENAI_API_KEYS="$OPENAI_API_KEY"
 export AIOHTTP_CLIENT_TIMEOUT="${AIOHTTP_CLIENT_TIMEOUT:-3600}"
 umask 022
 pids=()
-qdrant_pid=''
+db_pids=()
 cleanup() {
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
   for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
-  # Stop WebUI before the final vector snapshot.
-  if [[ -n "$qdrant_pid" ]]; then
-    kill "$qdrant_pid" 2>/dev/null || true
-    wait "$qdrant_pid" 2>/dev/null || true
-  fi
+  # Stop WebUI before final database backups; run both shutdowns in parallel.
+  for p in "${db_pids[@]}"; do kill "$p" 2>/dev/null || true; done
+  for p in "${db_pids[@]}"; do wait "$p" 2>/dev/null || true; done
 }
 trap cleanup EXIT
 trap 'exit 143' TERM INT
+if [[ "$APP_DB" == postgresql ]]; then
+  rm -f "$PG_READY_FILE"
+  /opt/webui/bin/python /opt/router/postgres_service.py & pg_pid=$!
+  db_pids+=("$pg_pid")
+  for ((i=0; i<${PG_START_TIMEOUT:-300}; i++)); do
+    [[ -f "$PG_READY_FILE" ]] && break
+    kill -0 "$pg_pid" 2>/dev/null || exit 1
+    sleep 1
+  done
+  [[ -f "$PG_READY_FILE" ]] || { echo "PostgreSQL not ready" >&2; exit 1; }
+fi
 if [[ "$VECTOR_DB" == qdrant ]]; then
   rm -f "$QDRANT_READY_FILE"
   /opt/webui/bin/python /opt/router/qdrant_service.py & qdrant_pid=$!
+  db_pids+=("$qdrant_pid")
   for ((i=0; i<${QDRANT_START_TIMEOUT:-900}; i++)); do
     [[ -f "$QDRANT_READY_FILE" ]] && break
     kill -0 "$qdrant_pid" 2>/dev/null || exit 1
@@ -68,9 +89,5 @@ for ((i=0; i<60; i++)); do
 done
 curl -fsS http://127.0.0.1:8000/health >/dev/null
 /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
-if [[ -n "$qdrant_pid" ]]; then
-  wait -n "${pids[@]}" "$qdrant_pid"
-else
-  wait -n "${pids[@]}"
-fi
+wait -n "${pids[@]}" "${db_pids[@]}"
 exit 1
