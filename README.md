@@ -5,14 +5,14 @@ Single-GPU, on-demand model switching. Open WebUI runs independently from the in
 ## RunPod configuration
 
 - Container image: `ghcr.io/zero140200/open-webui-vllm-nemotron-deepseek:candidate` (wait for a successful build/publish; use the commit-SHA tag to pin a tested candidate).
-- HTTP port: **8080** only. Internal router port 8000, vLLM worker port 8001 and Qdrant ports 6333/6334 and PostgreSQL port 5432 bind to loopback; do not expose them.
+- HTTP port: **8080** only. Internal router port 8000, vLLM worker port 8001, LangGraph port 8002 and Qdrant ports 6333/6334 and PostgreSQL port 5432 bind to loopback; do not expose them.
 - Mount a persistent network volume at `/workspace`. Open WebUI data uses `/workspace/webui`; Hugging Face weights use `/workspace/huggingface`.
 - Environment: see `.env.example`. Existing `MODEL_PROFILE=deepseek` or `nemotron` remains valid; it no longer restricts the selectable models.
 - Use an authenticated WebUI and keep private keys out of GitHub and logs. The stack generates and persists a local WebUI secret and router key if not supplied; the key is not passed on a worker command line.
 
 ## Model selection
 
-Both **deepseek** and **nemotron** appear in the model list. Select either model and send a message. The first request loads that model; repeat requests reuse the worker, and changing model serially shuts down its predecessor and starts a new worker. Model weights are cached on the mounted volume. Model discovery does not depend on an active inference worker. `PRELOAD_MODEL=true` optionally loads the default alias at startup. With the default `false`, the first message starts loading the chosen model.
+Both **deepseek** and **nemotron** appear in the model list. The optional `langgraph-evidence` alias is described below. Select either model and send a message. The first request loads that model; repeat requests reuse the worker, and changing model serially shuts down its predecessor and starts a new worker. Model weights are cached on the mounted volume. Model discovery does not depend on an active inference worker. `PRELOAD_MODEL=true` optionally loads the default alias at startup. With the default `false`, the first message starts loading the chosen model.
 
 | Alias | Default checkpoint |
 |---|---|
@@ -49,6 +49,20 @@ Existing SQLite data is preserved but not automatically migrated to PostgreSQL. 
 
 The build runs real CPU-only PostgreSQL connector/migration/backup/restore and Qdrant insert/snapshot/restore integration tests, dependency checks and a no-GPU mocked worker test for discovery, authentication, switching, streaming, failure recovery and shutdown. That test does not validate real inference or VRAM compatibility. Before using for important workloads, use the deployed GPU to send a short prompt to DeepSeek, switch to Nemotron and send a short prompt, then switch back to DeepSeek. Both aliases must remain visible throughout. Review the container logs for model-specific initialization errors and successful responses.
 
+
+## LangGraph research workflow
+
+The optional `langgraph-evidence` model alias appears alongside `deepseek` and `nemotron` when its separate local LangGraph service has successfully initialized PostgreSQL checkpoint tables. Open WebUI stays on port 8080. The agent uses loopback port 8002; do not expose it. Set `ENABLE_LANGGRAPH=true` (default) with `APP_DB=postgresql`. Disable the workflow with `ENABLE_LANGGRAPH=false`; if it cannot start, direct chat remains available and the workflow alias is omitted. LangGraph, its PostgreSQL checkpointer, and service dependencies are installed in an isolated Python environment, not the vLLM or WebUI environments.
+
+Select **langgraph-evidence** in a new Open WebUI chat, attach a private Knowledge collection or supply excerpted text, and ask a focused review question. Open WebUI's existing BGE-M3/Qdrant hybrid RAG supplies retrieved context; the graph does not independently fetch extra records or search the internet. It performs exactly three sequential model calls: DeepSeek preliminary review, Nemotron independent review (original context only), then Nemotron reconciliation of both drafts against that context. Only the final reconciled answer is returned; hidden reasoning is not saved. The router's existing lock prevents simultaneous GPU workers. Other direct chats may interleave between stages, so avoid concurrent work during long reviews. The final result is a draft for human review, not validated legal conclusions.
+
+The agent uses ordinary chat completions, not model-native tool/function calling. Native tool schemas, images, and tool-role messages are rejected explicitly; use existing document ingestion or select a direct model. No shell execution, external services, legal filing or unrestricted autonomous tool access is provided. The models' agreement is not factual or citation verification; check quoted passages, exhibit/page labels and law independently. This first implementation does not introduce an automatic external citation checker or direct access to every collection.
+
+Each request receives a fresh random checkpoint thread ID. LangGraph keeps checkpoints in schema `langgraph_agent` within the existing PostgreSQL database, included in its logical backups. The serialized case-text state and draft outputs are encrypted with a dedicated persisted key (created in `/workspace/webui/.secrets/LANGGRAPH_CHECKPOINT_KEY` if not supplied); database metadata, the larger application database, source uploads and other backups are not necessarily encrypted. Keep the checkpoint key and independent backups safely and separately; loss/change of the key prevents reading encrypted checkpoints. No checkpoint history or resume endpoint is exposed via chat; restart persistence is for audit/recovery, not automatic resumption. Keep source records, checkpoints and outputs off public GitHub. External LangSmith tracing is disabled.
+
+The stage budgets default to 3,072 output tokens each, including any reasoning tokens. The final stage receives original context plus both drafts; large requests may exceed the active model context (default 8,192). There is no silent truncation or automatic larger-context change. Narrow the question or use an independently validated larger context where VRAM permits. If any stage times out, is truncated, rejects input or returns no final text, the workflow reports failure and does not present a final review. Streaming sends keepalives during the workflow and the answer at completion. Select `TASK_MODEL_EXTERNAL=deepseek` (default with LangGraph) so background title, tag and query-generation tasks do not trigger the full graph; this may cause extra model switching in ordinary chats. Increase Open WebUI's timeout to 7,200 seconds when using the agent (the new template default).
+
+CI verifies agent dependencies, authenticated alias routing and streaming with mock models, sequential independent analysis, failure handling and actual PostgreSQL checkpoint persistence/restore. Real GPU workflow quality, token budgets, Open WebUI RAG integration and latency still require deployment validation.
 
 ## Evidence-grounded research and regression testing
 
