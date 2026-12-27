@@ -48,11 +48,25 @@ esac
 export OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1
 export OPENAI_API_BASE_URLS="$OPENAI_API_BASE_URL"
 export OPENAI_API_KEYS="$OPENAI_API_KEY"
-export AIOHTTP_CLIENT_TIMEOUT="${AIOHTTP_CLIENT_TIMEOUT:-3600}"
+export AIOHTTP_CLIENT_TIMEOUT="${AIOHTTP_CLIENT_TIMEOUT:-7200}"
+export ENABLE_LANGGRAPH="${ENABLE_LANGGRAPH:-true}"
+if [[ "$APP_DB" != postgresql ]]; then
+  export ENABLE_LANGGRAPH=false
+fi
+# Prevent title/tag/query generation from invoking three-stage research runs.
+if [[ "$ENABLE_LANGGRAPH" == true ]]; then
+  export TASK_MODEL_EXTERNAL="${TASK_MODEL_EXTERNAL:-deepseek}"
+fi
 umask 022
 pids=()
 db_pids=()
+agent_pid=
 cleanup() {
+  # Stop the graph (and close its checkpoint connection) before router and DB.
+  if [[ -n "$agent_pid" ]]; then
+    kill "$agent_pid" 2>/dev/null || true
+    wait "$agent_pid" 2>/dev/null || true
+  fi
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
   for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
   # Stop WebUI before final database backups; run both shutdowns in parallel.
@@ -90,6 +104,25 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 curl -fsS http://127.0.0.1:8000/health >/dev/null
+if [[ "$ENABLE_LANGGRAPH" == true ]]; then
+  umask 077
+  load_secret LANGGRAPH_CHECKPOINT_KEY
+  umask 022
+  env -u LANGSMITH_API_KEY -u LANGCHAIN_API_KEY CUDA_VISIBLE_DEVICES="" LANGSMITH_TRACING=false LANGSMITH_TRACING_V2=false LANGCHAIN_TRACING=false LANGCHAIN_TRACING_V2=false LANGGRAPH_TELEMETRY_DISABLED=true \
+    /opt/agent/bin/uvicorn agent_service:app --app-dir /opt/agent-app --host 127.0.0.1 --port 8002 --no-access-log & agent_pid=$!
+  unset LANGGRAPH_CHECKPOINT_KEY
+  for ((i=0; i<60; i++)); do
+    if curl -fsS --max-time 2 http://127.0.0.1:8002/health >/dev/null 2>&1; then break; fi
+    kill -0 "$agent_pid" 2>/dev/null || break
+    sleep 1
+  done
+  if ! curl -fsS --max-time 2 http://127.0.0.1:8002/health >/dev/null 2>&1; then
+    echo "LangGraph unavailable; direct chat models remain available. Check service logs." >&2
+    kill "$agent_pid" 2>/dev/null || true
+    wait "$agent_pid" 2>/dev/null || true
+    agent_pid=
+  fi
+fi
 # Cache the selected native BGE models before service start. No downloads of
 # private documents occur here; the weights come from the upstream public repos.
 # Scope GPU isolation to the retrieval/WebUI processes, not the inference router.
