@@ -33,6 +33,14 @@ class EvaluationTest(unittest.TestCase):
     def evaluate(self, request):
         return runner.evaluate("nemotron", self.case, "guided", self.prompt, 4096, "system", "test-only", 10, request)
 
+    def test_explicit_temperature_is_sent_and_logged(self):
+        def reply(data, key, timeout):
+            self.assertEqual(data["temperature"], 0.2)
+            return {"choices": [{"message": {"content": "answer"}, "finish_reason": "stop"}]}
+        record = runner.evaluate("nemotron", self.case, "guided", self.prompt, 4096, "system", "test-only", 10, reply, temperature=0.2)
+        self.assertEqual(record["temperature"], 0.2)
+        self.assertEqual(record["status"], "complete")
+
     def test_completed_and_truncated_results_are_distinct(self):
         for finish, status in [("stop", "complete"), ("length", "incomplete"), (None, "incomplete")]:
             response = {"choices": [{"message": {"content": "answer", "reasoning_content": "hidden"}, "finish_reason": finish}], "usage": {"completion_tokens": 12}}

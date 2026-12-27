@@ -89,10 +89,11 @@ class Service:
             atomic_copy(self.latest, restore_local)
             command += ["--storage-snapshot", str(restore_local)]
         env = {k: v for k, v in os.environ.items() if k not in {
-            "OPENAI_API_KEY", "OPENAI_API_KEYS", "WEBUI_SECRET_KEY", "POSTGRES_PASSWORD", "DATABASE_URL"
+            "OPENAI_API_KEY", "OPENAI_API_KEYS", "WEBUI_SECRET_KEY", "POSTGRES_PASSWORD", "DATABASE_URL", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "LANGGRAPH_CHECKPOINT_KEY"
         }}
         env.update({
             "RUN_MODE": "production",
+            "QDRANT__TELEMETRY_DISABLED": "true",
             "QDRANT__SERVICE__HOST": "127.0.0.1",
             "QDRANT__SERVICE__HTTP_PORT": "6333",
             "QDRANT__SERVICE__GRPC_PORT": "6334",

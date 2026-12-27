@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -31,14 +32,17 @@ def load_cases(path):
     return cases
 
 
-def payload(model, question, profile, prompt, max_tokens, role="system"):
+def payload(model, question, profile, prompt, max_tokens, role="system", temperature=None):
     messages = [{"role": "user", "content": question}]
     if profile == "guided":
         if role == "system":
             messages.insert(0, {"role": "system", "content": prompt})
         else:
             messages[0]["content"] = prompt + "\n\nQuestion:\n" + question
-    return {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": False}
+    data = {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": False}
+    if temperature is not None:
+        data["temperature"] = temperature
+    return data
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -67,14 +71,14 @@ def result_fields(reply):
             "status": "complete" if finish == "stop" else "incomplete"}
 
 
-def evaluate(model, case, profile, prompt, max_tokens, role, key, timeout, request=request_completion):
+def evaluate(model, case, profile, prompt, max_tokens, role, key, timeout, request=request_completion, temperature=None):
     record = {"model": model, "case_id": case["id"], "profile": profile,
               "question": case["prompt"], "rubric": case["rubric"],
               "review_status": "manual_review_required",
-              "max_tokens": max_tokens, "prompt_role": role if profile == "guided" else None}
+              "max_tokens": max_tokens, "temperature": temperature, "prompt_role": role if profile == "guided" else None}
     started = time.monotonic()
     try:
-        response = request(payload(model, case["prompt"], profile, prompt, max_tokens, role), key, timeout)
+        response = request(payload(model, case["prompt"], profile, prompt, max_tokens, role, temperature), key, timeout)
         record.update(result_fields(response))
     except urllib.error.HTTPError as exc:
         record.update(status="error", error=f"HTTP {exc.code}")
@@ -90,11 +94,14 @@ def main():
     parser.add_argument("--mode", choices=("baseline", "guided", "both"), default="guided")
     parser.add_argument("--prompt-role", choices=("system", "user"), default="system")
     parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--temperature", type=float, default=None, help="Explicit matched sampling temperature for all requests")
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--output-dir", type=Path, default=Path("/workspace/evaluations"))
     args = parser.parse_args()
     if args.max_tokens <= 0 or args.timeout <= 0:
         parser.error("Token and timeout limits must be positive")
+    if args.temperature is not None and (not math.isfinite(args.temperature) or not 0 <= args.temperature <= 2):
+        parser.error("Temperature must be between 0 and 2")
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         secret = Path(os.environ.get("DATA_DIR", "/workspace/webui")) / ".secrets/OPENAI_API_KEY"
@@ -119,7 +126,7 @@ def main():
         for model in models:
             for mode in modes:
                 for case in cases:
-                    record = evaluate(model, case, mode, prompt, args.max_tokens, args.prompt_role, key, args.timeout)
+                    record = evaluate(model, case, mode, prompt, args.max_tokens, args.prompt_role, key, args.timeout, temperature=args.temperature)
                     record["profile_sha256"] = prompt_hash if mode == "guided" else None
                     out.write(json.dumps(record, ensure_ascii=False) + "\n")
                     out.flush()

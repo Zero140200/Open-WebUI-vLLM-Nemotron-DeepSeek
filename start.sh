@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 export MODEL_PROFILE="${MODEL_PROFILE:-deepseek}"
+# Always authenticate; prevent unintended external tracing and private-body logging.
+export WEBUI_AUTH=true ENABLE_OLLAMA_API=false ENABLE_PERSISTENT_CONFIG=false
+export AUDIT_LOG_LEVEL=NONE GLOBAL_LOG_LEVEL=WARNING
+for scope in AUDIO COMFYUI CONFIG DB IMAGES MAIN MODELS OLLAMA OPENAI RAG WEBHOOK SOCKET OAUTH; do
+  export "${scope}_LOG_LEVEL=WARNING"
+done
+export ENABLE_OTEL=false ENABLE_OTEL_TRACES=false ENABLE_OTEL_METRICS=false ENABLE_OTEL_LOGS=false
+export DO_NOT_TRACK=1 HF_HUB_DISABLE_TELEMETRY=1 VLLM_NO_USAGE_STATS=1 ANONYMIZED_TELEMETRY=false
+export QDRANT__TELEMETRY_DISABLED=true
+export ENABLE_COMMUNITY_SHARING=false USER_PERMISSIONS_CHAT_SHARE=false ENABLE_USER_WEBHOOKS=false
+export ENABLE_DIRECT_CONNECTIONS=false ENABLE_WEB_SEARCH=false ENABLE_SIGNUP=false
+export USER_AGENT="${USER_AGENT:-Private-Research-Stack/1.0}"
+CORS_ALLOW_ORIGIN="$(/opt/webui/bin/python /opt/router/privacy_config.py)"
+export CORS_ALLOW_ORIGIN
+# Internal loopback traffic must not traverse an external HTTP proxy.
+export NO_PROXY="127.0.0.1,localhost,${NO_PROXY:-}" no_proxy="127.0.0.1,localhost,${no_proxy:-}"
+export MODEL_CONTEXT="${MODEL_CONTEXT:-32768}"
 case "$MODEL_PROFILE" in deepseek|nemotron) ;; *) echo "Invalid MODEL_PROFILE" >&2; exit 2;; esac
 mkdir -p "$DATA_DIR" "$HF_HOME"
 export SENTENCE_TRANSFORMERS_HOME="${SENTENCE_TRANSFORMERS_HOME:-$HF_HOME/hub}"
@@ -54,10 +71,13 @@ if [[ "$APP_DB" != postgresql ]]; then
   export ENABLE_LANGGRAPH=false
 fi
 # Prevent title/tag/query generation from invoking three-stage research runs.
-if [[ "$ENABLE_LANGGRAPH" == true ]]; then
-  export TASK_MODEL_EXTERNAL="${TASK_MODEL_EXTERNAL:-deepseek}"
-fi
-umask 022
+export TASK_MODEL_EXTERNAL="${TASK_MODEL_EXTERNAL:-nemotron}"
+case "$TASK_MODEL_EXTERNAL" in nemotron|deepseek) ;; *) echo "Invalid TASK_MODEL_EXTERNAL: select a base alias" >&2; exit 2;; esac
+# Avoid unnecessary single-GPU model switching; keep RAG query generation available.
+export ENABLE_TITLE_GENERATION="${ENABLE_TITLE_GENERATION:-false}"
+export ENABLE_TAGS_GENERATION="${ENABLE_TAGS_GENERATION:-false}"
+export ENABLE_FOLLOW_UP_GENERATION="${ENABLE_FOLLOW_UP_GENERATION:-false}"
+umask 077
 pids=()
 db_pids=()
 agent_pid=
@@ -97,7 +117,7 @@ if [[ "$VECTOR_DB" == qdrant ]]; then
   done
   [[ -f "$QDRANT_READY_FILE" ]] || { echo "Qdrant not ready" >&2; exit 1; }
 fi
-/opt/webui/bin/python -m uvicorn model_router:app --app-dir /opt/router --host 127.0.0.1 --port 8000 & pids+=("$!")
+/opt/webui/bin/python -m uvicorn model_router:app --app-dir /opt/router --host 127.0.0.1 --port 8000 --no-access-log & pids+=("$!")
 for ((i=0; i<60; i++)); do
   if curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
   kill -0 "${pids[0]}" 2>/dev/null || exit 1
@@ -107,8 +127,8 @@ curl -fsS http://127.0.0.1:8000/health >/dev/null
 if [[ "$ENABLE_LANGGRAPH" == true ]]; then
   umask 077
   load_secret LANGGRAPH_CHECKPOINT_KEY
-  umask 022
-  env -u LANGSMITH_API_KEY -u LANGCHAIN_API_KEY CUDA_VISIBLE_DEVICES="" LANGSMITH_TRACING=false LANGSMITH_TRACING_V2=false LANGCHAIN_TRACING=false LANGCHAIN_TRACING_V2=false LANGGRAPH_TELEMETRY_DISABLED=true \
+  umask 077
+  env -u LANGSMITH_API_KEY -u LANGCHAIN_API_KEY -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN CUDA_VISIBLE_DEVICES="" LANGSMITH_TRACING=false LANGSMITH_TRACING_V2=false LANGCHAIN_TRACING=false LANGCHAIN_TRACING_V2=false LANGGRAPH_TELEMETRY_DISABLED=true \
     /opt/agent/bin/uvicorn agent_service:app --app-dir /opt/agent-app --host 127.0.0.1 --port 8002 --no-access-log & agent_pid=$!
   unset LANGGRAPH_CHECKPOINT_KEY
   for ((i=0; i<60; i++)); do
@@ -127,6 +147,6 @@ fi
 # private documents occur here; the weights come from the upstream public repos.
 # Scope GPU isolation to the retrieval/WebUI processes, not the inference router.
 CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false check-retrieval --prepare
-CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
+env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
 wait -n "${pids[@]}" "${db_pids[@]}"
 exit 1

@@ -65,7 +65,8 @@ class Service:
         # Do not pass unrelated API keys or caller PG* variables to the server.
         self.clean_env = {k: v for k, v in os.environ.items() if not k.startswith("PG")
                           and k not in {"DATABASE_URL", "POSTGRES_PASSWORD", "OPENAI_API_KEY",
-                                        "OPENAI_API_KEYS", "WEBUI_SECRET_KEY", "QDRANT_API_KEY"}}
+                                        "OPENAI_API_KEYS", "WEBUI_SECRET_KEY", "QDRANT_API_KEY",
+                                        "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "LANGGRAPH_CHECKPOINT_KEY"}}
         self.clean_env["LC_ALL"] = "C.UTF-8"
         self.app_env = dict(self.clean_env, PGPASSWORD=self.secret,
                             PGHOST="127.0.0.1", PGPORT="5432", PGUSER=DB, PGDATABASE=DB,

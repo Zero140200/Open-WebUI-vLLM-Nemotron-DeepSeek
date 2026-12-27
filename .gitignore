@@ -2,3 +2,15 @@
 .env.*
 !.env.example
 workspace/
+
+# Sensitive runtime data and local outputs must never enter the public repo.
+.secrets/
+*.log
+*.jsonl
+*.snapshot
+*.dump
+*.sqlite*
+*.db
+*.pem
+*.key
+__pycache__/

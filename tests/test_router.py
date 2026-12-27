@@ -40,7 +40,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "worker":
             if body.get("stream"):
                 self.reply(f'data: {{"model":"{alias}"}}\n\ndata: [DONE]\n\n'.encode(), "text/event-stream")
             else:
-                self.reply(json.dumps({"model": alias, "pid": os.getpid()}).encode(), "application/json")
+                self.reply(json.dumps({"model": alias, "pid": os.getpid(), "temperature": body.get("temperature")}).encode(), "application/json")
 
     HTTPServer(("127.0.0.1", int(port)), Handler).serve_forever()
     sys.exit(0)
@@ -73,6 +73,11 @@ class RouterTest(unittest.TestCase):
             self.assertEqual(first["model"], "deepseek")
             again = client.post(url, headers=auth, json={"model": "deepseek"}).json()
             self.assertEqual(first["pid"], again["pid"])
+            with patch.dict(os.environ, {"NEMOTRON_DEFAULT_TEMPERATURE": "0.2"}):
+                nem = client.post(url, headers=auth, json={"model": "nemotron"}).json()
+                self.assertEqual(nem["temperature"], 0.2)
+                custom = client.post(url, headers=auth, json={"model": "nemotron", "temperature": 0.7}).json()
+                self.assertEqual(custom["temperature"], 0.7)
             with client.stream("POST", url, headers=auth, json={"model": "nemotron", "stream": True}) as response:
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("nemotron", response.read().decode())
@@ -84,6 +89,14 @@ class RouterTest(unittest.TestCase):
             self.assertNotEqual(first["pid"], second["pid"])
             self.assertEqual(len(client.get("/v1/models", headers=auth).json()["data"]), 2)
         self.assertIsNone(router.worker.proc)
+
+    def test_worker_flags(self):
+        with patch.dict(os.environ, {"NEMOTRON_KV_CACHE_DTYPE": "bfloat16", "NEMOTRON_MODEL_CONTEXT": "8192"}):
+            args = router.worker_command("nemotron")
+            self.assertIn("--no-enable-log-requests", args)
+            self.assertIn("--disable-uvicorn-access-log", args)
+            self.assertEqual(args[args.index("--kv-cache-dtype") + 1], "bfloat16")
+            self.assertEqual(args[args.index("--max-model-len") + 1], "8192")
 
     def test_agent_discovery_proxy_stream_no_gpu_worker(self):
         with socket.socket() as sock:

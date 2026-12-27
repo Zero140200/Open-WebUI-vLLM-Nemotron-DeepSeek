@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import hmac
 import logging
+import math
 import os
 import signal
 import time
@@ -29,8 +30,10 @@ PORT = int(os.environ.get("VLLM_WORKER_PORT", "8001"))
 UPSTREAM = f"http://127.0.0.1:{PORT}"
 START_TIMEOUT = int(os.environ.get("ENGINE_START_TIMEOUT", "1800"))
 REQUEST_TIMEOUT = int(os.environ.get("ENGINE_REQUEST_TIMEOUT", "1800"))
-CONTEXT = int(os.environ.get("MODEL_CONTEXT", "8192"))
+CONTEXT = int(os.environ.get("MODEL_CONTEXT", "32768"))
 LOCK = asyncio.Lock()
+STOP_TIMEOUT = max(10, int(os.getenv("ENGINE_STOP_TIMEOUT", "60")))
+
 
 
 def setting(alias, name, fallback):
@@ -49,6 +52,9 @@ def worker_command(alias):
         "--max-model-len", setting(alias, "MODEL_CONTEXT", str(CONTEXT)),
         "--gpu-memory-utilization", os.environ.get("GPU_MEMORY_UTILIZATION", "0.85"),
         "--reasoning-parser", parser,
+        "--no-enable-log-requests", "--disable-uvicorn-access-log",
+        "--shutdown-timeout", "15",
+        "--kv-cache-dtype", setting(alias, "KV_CACHE_DTYPE", "auto"),
     ]
     if alias == "nemotron":
         args += ["--moe-backend", "marlin"]
@@ -71,17 +77,42 @@ class Worker:
         self.loading = None
         if proc is None:
             return
-        # vLLM starts GPU worker children; kill the whole isolated process group.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=30)
-        except asyncio.TimeoutError:
-            pass
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        # Ask the server to shut down first so multiprocessing can release resources.
+        # Escalate only for a lingering isolated group, and do not start another GPU worker
+        # until the previous group is gone.
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.send_signal(signal.SIGTERM)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=STOP_TIMEOUT)
+            except asyncio.TimeoutError:
+                pass
+
+        def group_exists():
+            try:
+                os.killpg(proc.pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+
+        if group_exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            for _ in range(50):
+                if not group_exists():
+                    break
+                await asyncio.sleep(0.1)
+        if group_exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
         await proc.wait()
-        self.proc = None
+        # Orphaned worker children can briefly remain as zombies until reaped by tini.
+        for _ in range(50):
+            if not group_exists():
+                self.proc = None
+                return
+            await asyncio.sleep(0.1)
+        raise RuntimeError("Previous vLLM process group did not exit; retry after shutdown")
 
     async def ready(self, alias):
         if self.proc is None or self.proc.returncode is not None:
@@ -105,7 +136,7 @@ class Worker:
         try:
             # The router authenticates; worker is private loopback only. Never put secrets in argv.
             env = {k: v for k, v in os.environ.items()
-                   if k not in {"OPENAI_API_KEY", "OPENAI_API_KEYS", "VLLM_API_KEY", "WEBUI_SECRET_KEY", "QDRANT_API_KEY", "POSTGRES_PASSWORD", "DATABASE_URL"}}
+                   if k not in {"OPENAI_API_KEY", "OPENAI_API_KEYS", "VLLM_API_KEY", "WEBUI_SECRET_KEY", "QDRANT_API_KEY", "POSTGRES_PASSWORD", "DATABASE_URL", "LANGGRAPH_CHECKPOINT_KEY"}}
             self.proc = await asyncio.create_subprocess_exec(
                 *worker_command(alias), env=env, start_new_session=True
             )
@@ -273,6 +304,18 @@ async def completion(request: Request):
         return await proxy_agent(data)
     if alias not in PROFILES:
         return error("Unknown model; select nemotron, deepseek or langgraph-evidence", 404)
+
+    # The client can explicitly override sampling; otherwise use the experimental
+    # low-temperature Nemotron baseline. Never silently rewrite a supplied value.
+    default_temperature = setting(alias, "DEFAULT_TEMPERATURE", "0.2" if alias == "nemotron" else "")
+    if data.get("temperature") is None and default_temperature:
+        try:
+            value = float(default_temperature)
+            if not math.isfinite(value) or not 0 <= value <= 2:
+                raise ValueError
+        except ValueError:
+            return error("Invalid configured sampling temperature", 500)
+        data["temperature"] = value
 
     # Serialize requests, including the entire streaming lifetime. This prevents
     # switching away from a live generation and avoids two GPU workers at once.
