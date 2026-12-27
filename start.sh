@@ -3,6 +3,8 @@ set -Eeuo pipefail
 export MODEL_PROFILE="${MODEL_PROFILE:-deepseek}"
 case "$MODEL_PROFILE" in deepseek|nemotron) ;; *) echo "Invalid MODEL_PROFILE" >&2; exit 2;; esac
 mkdir -p "$DATA_DIR" "$HF_HOME"
+export SENTENCE_TRANSFORMERS_HOME="${SENTENCE_TRANSFORMERS_HOME:-$HF_HOME/hub}"
+mkdir -p "$SENTENCE_TRANSFORMERS_HOME"
 # Persist generated secrets across pod restarts; never print them.
 umask 077
 mkdir -p "$DATA_DIR/.secrets"
@@ -88,6 +90,10 @@ for ((i=0; i<60; i++)); do
   sleep 1
 done
 curl -fsS http://127.0.0.1:8000/health >/dev/null
-/opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
+# Cache the selected native BGE models before service start. No downloads of
+# private documents occur here; the weights come from the upstream public repos.
+# Scope GPU isolation to the retrieval/WebUI processes, not the inference router.
+CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false check-retrieval --prepare
+CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
 wait -n "${pids[@]}" "${db_pids[@]}"
 exit 1
