@@ -71,6 +71,15 @@ class PostgresPersistenceTest(unittest.TestCase):
                     self.assertFalse(cur.fetchone()[0])
                     cur.execute("CREATE TABLE persistence_smoke (id integer PRIMARY KEY, value text)")
                     cur.execute("INSERT INTO persistence_smoke VALUES (1, 'preserve this')")
+                # Exercise the isolated LangGraph environment using the real app database.
+                agent_env = dict(os.environ, DATABASE_URL=app_url,
+                                 OPENAI_API_KEY="agent-test-only",
+                                 LANGGRAPH_CHECKPOINT_KEY="ci-only-agent-checkpoint-secret",
+                                 LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false")
+                agent_test = str(Path(__file__).with_name("test_agent.py"))
+                checkpoint_id = str(root / "agent-thread")
+                subprocess.run(["/opt/agent/bin/python", agent_test, "write", checkpoint_id],
+                               env=agent_env, check=True, timeout=120)
                 stop()
                 self.assertTrue((backup / "latest.dump").is_file())
                 shutil.rmtree(local)
@@ -78,6 +87,8 @@ class PostgresPersistenceTest(unittest.TestCase):
                 with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
                     cur.execute("SELECT value FROM persistence_smoke WHERE id=1")
                     self.assertEqual(cur.fetchone()[0], "preserve this")
+                subprocess.run(["/opt/agent/bin/python", agent_test, "restore", checkpoint_id],
+                               env=agent_env, check=True, timeout=120)
             finally:
                 stop()
 
