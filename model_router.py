@@ -21,6 +21,9 @@ DEFAULT = os.environ.get("MODEL_PROFILE", "deepseek")
 if DEFAULT not in PROFILES:
     raise ValueError("MODEL_PROFILE must be deepseek or nemotron")
 ALIASES = [DEFAULT] + [alias for alias in PROFILES if alias != DEFAULT]
+AGENT_ALIAS = "langgraph-evidence"
+AGENT_UPSTREAM = "http://127.0.0.1:8002"
+AGENT_HTTP_TIMEOUT = int(os.getenv("AGENT_WORKFLOW_TIMEOUT", "3600")) + 60
 KEY = os.environ.get("OPENAI_API_KEY", "")
 PORT = int(os.environ.get("VLLM_WORKER_PORT", "8001"))
 UPSTREAM = f"http://127.0.0.1:{PORT}"
@@ -168,8 +171,59 @@ def authorized(request):
 
 
 def model_card(alias):
+    lengths = [int(setting(model, "MODEL_CONTEXT", str(CONTEXT))) for model in PROFILES]
+    length = min(lengths) if alias == AGENT_ALIAS else int(setting(alias, "MODEL_CONTEXT", str(CONTEXT)))
     return {"id": alias, "object": "model", "created": 0, "owned_by": "local",
-            "root": alias, "max_model_len": int(setting(alias, "MODEL_CONTEXT", str(CONTEXT)))}
+            "root": alias, "max_model_len": length}
+
+
+async def agent_available():
+    if os.getenv("ENABLE_LANGGRAPH", "true").lower() != "true" or os.getenv("APP_DB", "postgresql") != "postgresql":
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=1, trust_env=False) as client:
+            response = await client.get(AGENT_UPSTREAM + "/health")
+            return response.is_success and response.json().get("workflow") == AGENT_ALIAS
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False
+
+
+async def proxy_agent(data):
+    # No GPU lock here: the graph calls this router with direct base aliases.
+    # Holding LOCK across the workflow would deadlock its own inference calls.
+    if not await agent_available():
+        return error("LangGraph is not ready. Check container logs or select a base model.", 503)
+    client = httpx.AsyncClient(timeout=httpx.Timeout(AGENT_HTTP_TIMEOUT, connect=10), trust_env=False)
+    upstream = None
+    streaming = False
+    try:
+        req = client.build_request("POST", AGENT_UPSTREAM + "/v1/chat/completions",
+                                   json=data, headers={"Authorization": f"Bearer {KEY}"})
+        upstream = await client.send(req, stream=True)
+        content_type = upstream.headers.get("content-type", "application/json")
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        if upstream.headers.get("X-Agent-Run-ID"):
+            headers["X-Agent-Run-ID"] = upstream.headers["X-Agent-Run-ID"]
+        if upstream.is_success and "text/event-stream" in content_type:
+            async def events():
+                try:
+                    async for chunk in upstream.aiter_bytes():
+                        yield chunk
+                finally:
+                    await upstream.aclose()
+                    await client.aclose()
+            streaming = True
+            return StreamingResponse(events(), status_code=upstream.status_code,
+                                     media_type=content_type, headers=headers)
+        return Response(await upstream.aread(), status_code=upstream.status_code,
+                        media_type=content_type, headers=headers)
+    except httpx.HTTPError:
+        return error("LangGraph request failed. Check private container logs and retry.", 503)
+    finally:
+        if not streaming:
+            if upstream is not None:
+                await upstream.aclose()
+            await client.aclose()
 
 
 @app.get("/health")
@@ -188,14 +242,17 @@ async def status(request: Request):
 async def models(request: Request):
     if not authorized(request):
         return error("Unauthorized", 401)
-    return {"object": "list", "data": [model_card(alias) for alias in ALIASES]}
+    aliases = ALIASES + ([AGENT_ALIAS] if await agent_available() else [])
+    return {"object": "list", "data": [model_card(alias) for alias in aliases]}
 
 
 @app.get("/v1/models/{alias}")
 async def model(alias: str, request: Request):
     if not authorized(request):
         return error("Unauthorized", 401)
-    return model_card(alias) if alias in PROFILES else error("Unknown model", 404)
+    if alias in PROFILES or (alias == AGENT_ALIAS and await agent_available()):
+        return model_card(alias)
+    return error("Unknown model", 404)
 
 
 @app.post("/v1/chat/completions")
@@ -210,8 +267,12 @@ async def completion(request: Request):
     if not isinstance(data, dict) or not isinstance(data.get("model"), str):
         return error("A model alias is required", 400)
     alias = data["model"]
+    if alias == AGENT_ALIAS:
+        if request.url.path != "/v1/chat/completions":
+            return error("LangGraph accepts chat completions only", 400)
+        return await proxy_agent(data)
     if alias not in PROFILES:
-        return error("Unknown model; select nemotron or deepseek", 404)
+        return error("Unknown model; select nemotron, deepseek or langgraph-evidence", 404)
 
     # Serialize requests, including the entire streaming lifetime. This prevents
     # switching away from a live generation and avoids two GPU workers at once.
