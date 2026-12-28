@@ -49,6 +49,8 @@ jobs:
         run: |
           docker run --rm --entrypoint /opt/agent/bin/pip stack:ci check
           docker run --rm --entrypoint /opt/agent/bin/python stack:ci -c 'import sys; sys.path.insert(0,"/opt/agent-app"); import agent_service; print(agent_service.ALIAS)'
+      - name: Test actual LangGraph stage completion parser and retry behavior
+        run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/agent/bin/python stack:ci -B /src/tests/test_agent_completions.py
       - name: Verify retrieval dependencies in built image
         run: docker run --rm --entrypoint check-retrieval stack:ci --verify-deps
       - name: Verify bundled evidence evaluation CLI

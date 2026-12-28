@@ -24,7 +24,7 @@ if DEFAULT not in PROFILES:
 ALIASES = [DEFAULT] + [alias for alias in PROFILES if alias != DEFAULT]
 AGENT_ALIAS = "langgraph-evidence"
 AGENT_UPSTREAM = "http://127.0.0.1:8002"
-AGENT_HTTP_TIMEOUT = int(os.getenv("AGENT_WORKFLOW_TIMEOUT", "3600")) + 60
+AGENT_HTTP_TIMEOUT = int(os.getenv("AGENT_WORKFLOW_TIMEOUT", "6600")) + 60
 KEY = os.environ.get("OPENAI_API_KEY", "")
 PORT = int(os.environ.get("VLLM_WORKER_PORT", "8001"))
 UPSTREAM = f"http://127.0.0.1:{PORT}"

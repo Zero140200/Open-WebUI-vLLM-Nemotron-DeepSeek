@@ -22,10 +22,11 @@ BODY = {"model": agent.ALIAS, "messages": [{"role": "user", "content": MARKER}]}
 def write(path):
     calls = []
 
-    async def infer(alias, prompt, max_tokens):
+    async def infer(alias, prompt, max_tokens, *, stage):
+        assert stage in {"primary", "independent", "reconcile"}
         calls.append(alias)
         assert max_tokens > 0
-        if "FAIL_STAGE" in prompt:
+        if "FAIL_STAGE" in prompt or ("FAIL_INDEPENDENT" in prompt and stage == "independent"):
             raise agent.WorkflowError("Synthetic stage failure")
         assert MARKER in prompt
         if alias == "deepseek":
@@ -58,6 +59,13 @@ def write(path):
         assert response.status_code == 503
         assert calls[-1] == "deepseek" and len(calls) == 7
         assert FINAL not in response.text
+        failure = dict(BODY, messages=[{"role":"user", "content":MARKER + " FAIL_INDEPENDENT"}])
+        with client.stream("POST", url, headers=AUTH, json=dict(failure, stream=True)) as response:
+            assert response.status_code == 200
+            events = response.read().decode()
+            assert "Workflow stopped" in events and "No final review was produced" in events
+            assert FINAL not in events and PRIMARY not in events and SECONDARY not in events
+        assert calls[-2:] == ["deepseek", "nemotron"] and len(calls) == 9
 
     # Check that sensitive test text is not present in serialized checkpoint values.
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
