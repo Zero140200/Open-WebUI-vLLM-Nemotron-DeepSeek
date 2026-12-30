@@ -1,17 +1,21 @@
-"""One GPU, two OpenAI-compatible model aliases, one active vLLM worker."""
+"""One GPU, two model aliases, and optional bounded research services."""
 import asyncio
 import contextlib
 import hmac
+import json
 import logging
 import math
 import os
 import signal
 import time
+import uuid
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+import legal_research
 
 log = logging.getLogger("uvicorn.error")
 PROFILES = {
@@ -23,6 +27,8 @@ if DEFAULT not in PROFILES:
     raise ValueError("MODEL_PROFILE must be deepseek or nemotron")
 ALIASES = [DEFAULT] + [alias for alias in PROFILES if alias != DEFAULT]
 AGENT_ALIAS = "langgraph-evidence"
+LEGAL_ALIAS = legal_research.ALIAS
+LEGAL_LOOKUP_LOCK = asyncio.Lock()
 AGENT_UPSTREAM = "http://127.0.0.1:8002"
 AGENT_HTTP_TIMEOUT = int(os.getenv("AGENT_WORKFLOW_TIMEOUT", "6600")) + 60
 KEY = os.environ.get("OPENAI_API_KEY", "")
@@ -136,7 +142,7 @@ class Worker:
         try:
             # The router authenticates; worker is private loopback only. Never put secrets in argv.
             env = {k: v for k, v in os.environ.items()
-                   if k not in {"OPENAI_API_KEY", "OPENAI_API_KEYS", "VLLM_API_KEY", "WEBUI_SECRET_KEY", "QDRANT_API_KEY", "POSTGRES_PASSWORD", "DATABASE_URL", "LANGGRAPH_CHECKPOINT_KEY"}}
+                   if k not in {"OPENAI_API_KEY", "OPENAI_API_KEYS", "VLLM_API_KEY", "WEBUI_SECRET_KEY", "QDRANT_API_KEY", "POSTGRES_PASSWORD", "DATABASE_URL", "LANGGRAPH_CHECKPOINT_KEY", "COURTLISTENER_API_TOKEN"}}
             self.proc = await asyncio.create_subprocess_exec(
                 *worker_command(alias), env=env, start_new_session=True
             )
@@ -203,7 +209,8 @@ def authorized(request):
 
 def model_card(alias):
     lengths = [int(setting(model, "MODEL_CONTEXT", str(CONTEXT))) for model in PROFILES]
-    length = min(lengths) if alias == AGENT_ALIAS else int(setting(alias, "MODEL_CONTEXT", str(CONTEXT)))
+    length = (2048 if alias == LEGAL_ALIAS else min(lengths) if alias == AGENT_ALIAS
+              else int(setting(alias, "MODEL_CONTEXT", str(CONTEXT))))
     return {"id": alias, "object": "model", "created": 0, "owned_by": "local",
             "root": alias, "max_model_len": length}
 
@@ -257,6 +264,36 @@ async def proxy_agent(data):
             await client.aclose()
 
 
+async def public_legal_lookup(data):
+    """Serve discovery results directly, never start a worker or forward chat context."""
+    if not legal_research.configured_token():
+        return error("Public legal lookup is disabled or not configured.", 503)
+    if LEGAL_LOOKUP_LOCK.locked():
+        return error("Another public legal lookup is running; try again shortly.", 429)
+    async with LEGAL_LOOKUP_LOCK:
+        try:
+            content = await asyncio.wait_for(legal_research.lookup_response(data), timeout=25)
+        except legal_research.LookupError as exc:
+            return error(str(exc), exc.status)
+        except asyncio.TimeoutError:
+            return error("Public legal lookup timed out; no authority was verified.", 504)
+    identity = {"id": "chatcmpl-" + uuid.uuid4().hex, "created": int(time.time()),
+                "model": LEGAL_ALIAS}
+    if data.get("stream") is True:
+        async def events():
+            for delta, finish in (({"role": "assistant"}, None),
+                                  ({"content": content}, None), ({}, "stop")):
+                chunk = dict(identity, object="chat.completion.chunk",
+                             choices=[{"index": 0, "delta": delta, "finish_reason": finish}])
+                yield "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return JSONResponse(dict(identity, object="chat.completion",
+                             choices=[{"index": 0, "message": {"role": "assistant", "content": content},
+                                       "finish_reason": "stop"}]))
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -274,6 +311,8 @@ async def models(request: Request):
     if not authorized(request):
         return error("Unauthorized", 401)
     aliases = ALIASES + ([AGENT_ALIAS] if await agent_available() else [])
+    if legal_research.configured_token():
+        aliases += [LEGAL_ALIAS]
     return {"object": "list", "data": [model_card(alias) for alias in aliases]}
 
 
@@ -281,7 +320,8 @@ async def models(request: Request):
 async def model(alias: str, request: Request):
     if not authorized(request):
         return error("Unauthorized", 401)
-    if alias in PROFILES or (alias == AGENT_ALIAS and await agent_available()):
+    if (alias in PROFILES or (alias == AGENT_ALIAS and await agent_available())
+            or (alias == LEGAL_ALIAS and legal_research.configured_token())):
         return model_card(alias)
     return error("Unknown model", 404)
 
@@ -298,12 +338,16 @@ async def completion(request: Request):
     if not isinstance(data, dict) or not isinstance(data.get("model"), str):
         return error("A model alias is required", 400)
     alias = data["model"]
+    if alias == LEGAL_ALIAS:
+        if request.url.path != "/v1/chat/completions":
+            return error("Public legal lookup accepts chat completions only", 400)
+        return await public_legal_lookup(data)
     if alias == AGENT_ALIAS:
         if request.url.path != "/v1/chat/completions":
             return error("LangGraph accepts chat completions only", 400)
         return await proxy_agent(data)
     if alias not in PROFILES:
-        return error("Unknown model; select nemotron, deepseek or langgraph-evidence", 404)
+        return error("Unknown model; select an available alias from the model list", 404)
 
     # The client can explicitly override sampling; otherwise use the experimental
     # low-temperature Nemotron baseline. Never silently rewrite a supplied value.

@@ -90,6 +90,12 @@ class RouterTest(unittest.TestCase):
             self.assertEqual(len(client.get("/v1/models", headers=auth).json()["data"]), 2)
         self.assertIsNone(router.worker.proc)
 
+    def test_public_legal_lookup_regressions(self):
+        # Reuse the installed image's existing offline CI gate. Separate process
+        # keeps lookup test credentials and changed environments out of router tests.
+        subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("test_legal_research.py"))],
+                       check=True, timeout=30)
+
     def test_worker_flags(self):
         with patch.dict(os.environ, {"NEMOTRON_KV_CACHE_DTYPE": "bfloat16", "NEMOTRON_MODEL_CONTEXT": "8192"}):
             args = router.worker_command("nemotron")

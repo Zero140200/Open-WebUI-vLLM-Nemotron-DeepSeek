@@ -80,6 +80,14 @@ Default environment: `AGENT_REVIEW_TOKENS=8192`, `AGENT_FINAL_TOKENS=8192`, `AGE
 
 CI verifies agent dependencies, authenticated alias routing and streaming with mock models, completion parsing, bounded retry and privacy-safe diagnostics, sequential independent analysis, failure handling and actual PostgreSQL checkpoint persistence/restore. Real GPU workflow quality, token budgets, Open WebUI RAG integration and latency still require deployment validation.
 
+## Dedicated public legal authority lookup (optional)
+
+The private Knowledge collections and local evidence-analysis models still operate without general Web Search. The startup-enforced `ENABLE_WEB_SEARCH=false` and Direct Connections restrictions are unchanged. A separate non-LLM alias, `legal-authority-lookup`, is advertised only with `ENABLE_LEGAL_RESEARCH=true` and a private `COURTLISTENER_API_TOKEN` in the RunPod environment. No public service port, extra GPU, or external model endpoint is required.
+
+Select the lookup alias in a new, empty chat and type `PUBLIC LEGAL CATALOG` to view supported commands. The only outbound research requests are to CourtListener's HTTPS case-law search API with fixed, generic topic templates, a constrained court filter, optional recent date filter, or a narrowly formatted public reporter citation. Free-text questions, attachments, tool calls and conversation history are rejected. Search metadata returns directly as unverified leads, not model-generated legal analysis; open public opinions, independently verify their treatment, and import approved public documents into a private Legal Authorities Knowledge collection for local Nemotron/DeepSeek review.
+
+See [public legal authority setup and testing](docs/legal-authority-lookup.md) for configuration, command examples, privacy limits and rollback. The integration is disabled by default and does not activate general Web Search or automatically send case files, prompts, system text, chat history, or generated legal queries to any provider.
+
 ## Evidence-grounded research and regression testing
 
 The base models remain unchanged and selectable. Configure optional research presets in Open WebUI so ordinary chats and internal title/query generation are not globally modified:

@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+# Isolate the optional CourtListener token to the authenticated router process.
+# Do not pass it to WebUI, storage services, the graph, or model downloads.
+export ENABLE_LEGAL_RESEARCH="${ENABLE_LEGAL_RESEARCH:-false}"
+unset legal_lookup_token
+legal_lookup_token=""
+if [[ "$ENABLE_LEGAL_RESEARCH" == true ]]; then
+  legal_lookup_token="${COURTLISTENER_API_TOKEN:-}"
+fi
+unset COURTLISTENER_API_TOKEN
 export MODEL_PROFILE="${MODEL_PROFILE:-deepseek}"
 # Always authenticate; prevent unintended external tracing and private-body logging.
 export WEBUI_AUTH=true ENABLE_OLLAMA_API=false ENABLE_PERSISTENT_CONFIG=false
@@ -117,7 +126,8 @@ if [[ "$VECTOR_DB" == qdrant ]]; then
   done
   [[ -f "$QDRANT_READY_FILE" ]] || { echo "Qdrant not ready" >&2; exit 1; }
 fi
-/opt/webui/bin/python -m uvicorn model_router:app --app-dir /opt/router --host 127.0.0.1 --port 8000 --no-access-log & pids+=("$!")
+COURTLISTENER_API_TOKEN="$legal_lookup_token" /opt/webui/bin/python -m uvicorn model_router:app --app-dir /opt/router --host 127.0.0.1 --port 8000 --no-access-log & pids+=("$!")
+unset legal_lookup_token
 for ((i=0; i<60; i++)); do
   if curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
   kill -0 "${pids[0]}" 2>/dev/null || exit 1
