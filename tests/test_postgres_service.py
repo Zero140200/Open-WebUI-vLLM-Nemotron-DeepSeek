@@ -86,9 +86,10 @@ class PostgresPersistenceTest(unittest.TestCase):
                     with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
                         cur.execute("""INSERT INTO "user" (id, name, email, role, profile_image_url, created_at, updated_at, last_active_at)
                                     VALUES ('ci-user', 'Synthetic User', 'synthetic@example.invalid', 'admin', '', 1700000000, 1700000000, 1700000000)""")
-                        cur.execute("INSERT INTO folder (id, user_id, name, created_at, updated_at) VALUES ('ci-folder', 'ci-user', 'Synthetic Folder', 1700000000, 1700000000)")
-                        cur.execute("INSERT INTO chat (id, user_id, title, chat, folder_id, created_at, updated_at) VALUES ('ci-chat', 'ci-user', 'Synthetic Chat', %s, 'ci-folder', 1700000000, 1700000000)",
-                                    (Json({"title": "Synthetic Chat", "history": {"messages": {}, "currentId": None}, "messages": []}),))
+                        # The legacy ORM supplies client-side boolean defaults; direct SQL must supply them explicitly.
+                        cur.execute("INSERT INTO folder (id, user_id, name, is_expanded, created_at, updated_at) VALUES ('ci-folder', 'ci-user', 'Synthetic Folder', TRUE, 1700000000, 1700000000)")
+                        cur.execute("INSERT INTO chat (id, user_id, title, chat, folder_id, archived, pinned, meta, created_at, updated_at) VALUES ('ci-chat', 'ci-user', 'Synthetic Chat', %s, 'ci-folder', FALSE, TRUE, %s, 1700000000, 1700000000)",
+                                    (Json({"title": "Synthetic Chat", "history": {"messages": {}, "currentId": None}, "messages": []}), Json({})))
                 subprocess.run([sys.executable, "-c",
                                 "import open_webui.config; "
                                 "from open_webui.internal.db import engine; "
@@ -100,10 +101,12 @@ class PostgresPersistenceTest(unittest.TestCase):
                                env=migration_env, check=True, timeout=120)
                 with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
                     if legacy_python:
-                        cur.execute("SELECT title, folder_id FROM chat WHERE id='ci-chat'")
-                        self.assertEqual(cur.fetchone(), ("Synthetic Chat", "ci-folder"))
-                        cur.execute("SELECT name FROM folder WHERE id='ci-folder'")
-                        self.assertEqual(cur.fetchone()[0], "Synthetic Folder")
+                        cur.execute("SELECT title, folder_id, archived, pinned FROM chat WHERE id='ci-chat'")
+                        self.assertEqual(cur.fetchone(), ("Synthetic Chat", "ci-folder", False, True))
+                        cur.execute("SELECT name, is_expanded FROM folder WHERE id='ci-folder'")
+                        self.assertEqual(cur.fetchone(), ("Synthetic Folder", True))
+                        cur.execute('SELECT email, role FROM "user" WHERE id=\'ci-user\'')
+                        self.assertEqual(cur.fetchone(), ("synthetic@example.invalid", "admin"))
                     cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")
                     self.assertFalse(cur.fetchone()[0])
                     cur.execute("CREATE TABLE persistence_smoke (id integer PRIMARY KEY, value text)")
@@ -123,8 +126,12 @@ class PostgresPersistenceTest(unittest.TestCase):
                 start()
                 with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
                     if legacy_python:
-                        cur.execute("SELECT title, folder_id FROM chat WHERE id='ci-chat'")
-                        self.assertEqual(cur.fetchone(), ("Synthetic Chat", "ci-folder"))
+                        cur.execute("SELECT title, folder_id, archived, pinned FROM chat WHERE id='ci-chat'")
+                        self.assertEqual(cur.fetchone(), ("Synthetic Chat", "ci-folder", False, True))
+                        cur.execute("SELECT name, is_expanded FROM folder WHERE id='ci-folder'")
+                        self.assertEqual(cur.fetchone(), ("Synthetic Folder", True))
+                        cur.execute('SELECT email, role FROM "user" WHERE id=\'ci-user\'')
+                        self.assertEqual(cur.fetchone(), ("synthetic@example.invalid", "admin"))
                     cur.execute("SELECT value FROM persistence_smoke WHERE id=1")
                     self.assertEqual(cur.fetchone()[0], "preserve this")
                 subprocess.run(["/opt/agent/bin/python", agent_test, "restore", checkpoint_id],
