@@ -68,7 +68,17 @@ class QdrantPersistenceTest(unittest.TestCase):
                                   QDRANT_URI="http://127.0.0.1:6333",
                                   QDRANT_API_KEY="test-only-key", ENABLE_PERSISTENT_CONFIG="false")
                 (root / "webui").mkdir()
+                from open_webui.config import STATIC_SOURCE_DIR
+                from open_webui.env import FRONTEND_BUILD_DIR
                 from open_webui.retrieval.vector.dbs.qdrant_multitenancy import QdrantClient as WebUIQdrant
+                # The wheel frontend must work even on direct imports (not just CLI serve).
+                from importlib.metadata import distribution
+                bundled = distribution("open-webui").locate_file("open_webui/frontend").resolve()
+                self.assertEqual(FRONTEND_BUILD_DIR.resolve(), bundled)
+                self.assertEqual(STATIC_SOURCE_DIR.resolve(), (bundled / "static").resolve())
+                self.assertTrue((bundled / "index.html").is_file())
+                favicon = (bundled / "static" / "favicon.png").read_bytes()
+                self.assertTrue(favicon.startswith(b"\x89PNG\r\n\x1a\n"))
                 adapter = WebUIQdrant()
                 for tenant, label in [("ci-knowledge-a", "alpha"), ("ci-knowledge-b", "beta")]:
                     adapter.insert(tenant, [{"id": str(uuid4()), "text": label, "vector": [0.1, 0.2, 0.3], "metadata": {"source": label}}])
@@ -115,6 +125,15 @@ class QdrantPersistenceTest(unittest.TestCase):
                             time.sleep(1)
                     else:
                         self.fail("WebUI readiness timeout")
+                    # A health response alone would also pass for an API-only app.
+                    with urlopen("http://127.0.0.1:8090/", timeout=10) as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.headers.get_content_type(), "text/html")
+                        self.assertEqual(response.read(), (bundled / "index.html").read_bytes())
+                    with urlopen("http://127.0.0.1:8090/static/favicon.png", timeout=10) as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.headers.get_content_type(), "image/png")
+                        self.assertEqual(response.read(), favicon)
                 finally:
                     app.terminate()
                     try:

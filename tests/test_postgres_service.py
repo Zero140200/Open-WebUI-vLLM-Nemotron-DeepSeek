@@ -67,6 +67,13 @@ class PostgresPersistenceTest(unittest.TestCase):
                 # The optional path is supplied by CI, not included in the final image.
                 legacy_python = os.environ.get("LEGACY_WEBUI_PYTHON")
                 if legacy_python:
+                    # Use the original wheel assets during the old-schema setup,
+                    # not the new image-wide FRONTEND_BUILD_DIR.
+                    legacy_frontend = subprocess.check_output(
+                        [legacy_python, "-c", "from importlib.metadata import distribution; "
+                         "print(distribution('open-webui').locate_file('open_webui/frontend').resolve())"],
+                        text=True, timeout=30).strip()
+                    legacy_env = dict(migration_env, FRONTEND_BUILD_DIR=legacy_frontend)
                     subprocess.run([legacy_python, "-c",
                                     "import open_webui.config; "
                                     "from open_webui.internal.db import engine; "
@@ -75,7 +82,7 @@ class PostgresPersistenceTest(unittest.TestCase):
                                     "from open_webui.env import OPEN_WEBUI_DIR; "
                                     "head=ScriptDirectory(str(OPEN_WEBUI_DIR / 'migrations')).get_current_head(); "
                                     "c=engine.connect(); assert c.execute(text('SELECT version_num FROM alembic_version')).scalar() == head; c.close()"],
-                                   env=migration_env, check=True, timeout=180)
+                                   env=legacy_env, check=True, timeout=180)
                     with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
                         cur.execute("""INSERT INTO "user" (id, name, email, role, profile_image_url, created_at, updated_at, last_active_at)
                                     VALUES ('ci-user', 'Synthetic User', 'synthetic@example.invalid', 'admin', '', 1700000000, 1700000000, 1700000000)""")

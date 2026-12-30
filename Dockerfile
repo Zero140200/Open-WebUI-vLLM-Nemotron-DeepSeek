@@ -14,6 +14,16 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 # Keep inference and the CPU-only WebUI retrieval environment isolated.
 RUN python3 -m venv /opt/webui && /opt/webui/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.9.1 torchvision==0.24.1 torchaudio==2.9.1 && /opt/webui/bin/pip install --no-cache-dir 'open-webui[postgres]==0.14.3' qdrant-client==1.14.3 && /opt/webui/bin/pip check
+# The packaged wheel puts the built UI in open_webui/frontend. Direct imports
+# (including database migrations) otherwise use a source-checkout build path.
+# Resolve it without importing WebUI, validate real assets, and keep one stable
+# path for CLI startup and direct imports; never generate placeholder assets.
+RUN set -eu; \
+    frontend="$(/opt/webui/bin/python -c 'from importlib.metadata import distribution; print(distribution("open-webui").locate_file("open_webui/frontend").resolve())')"; \
+    test -s "$frontend/index.html"; \
+    test -s "$frontend/static/favicon.png"; \
+    ln -s "$frontend" /opt/webui/frontend-assets
+ENV FRONTEND_BUILD_DIR=/opt/webui/frontend-assets
 # Requests 2.32.5 rejects chardet >=6 (even with a compatible charset-normalizer).
 # Repair the isolated inference interpreter too; fail the build on recurring warning.
 RUN set -eu; p="$(head -n1 "$(command -v vllm)" | cut -c3-)"; \
