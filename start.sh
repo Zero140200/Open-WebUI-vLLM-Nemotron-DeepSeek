@@ -21,6 +21,9 @@ export DO_NOT_TRACK=1 HF_HUB_DISABLE_TELEMETRY=1 VLLM_NO_USAGE_STATS=1 ANONYMIZE
 export QDRANT__TELEMETRY_DISABLED=true
 export ENABLE_COMMUNITY_SHARING=false USER_PERMISSIONS_CHAT_SHARE=false ENABLE_USER_WEBHOOKS=false
 export ENABLE_DIRECT_CONNECTIONS=false ENABLE_WEB_SEARCH=false ENABLE_SIGNUP=false
+export ENABLE_PLUGINS=false ENABLE_TOOLS=false ENABLE_FUNCTIONS=false ENABLE_TOOL_SERVERS=false
+export ENABLE_AUTOMATIONS=false ENABLE_CODE_EXECUTION=false ENABLE_CODE_INTERPRETER=false
+export USER_PERMISSIONS_CHAT_WEB_UPLOAD=false ENABLE_MEMORY_SYSTEM_CONTEXT=false
 export USER_AGENT="${USER_AGENT:-Private-Research-Stack/1.0}"
 CORS_ALLOW_ORIGIN="$(/opt/webui/bin/python /opt/router/privacy_config.py)"
 export CORS_ALLOW_ORIGIN
@@ -28,6 +31,21 @@ export CORS_ALLOW_ORIGIN
 export NO_PROXY="127.0.0.1,localhost,${NO_PROXY:-}" no_proxy="127.0.0.1,localhost,${no_proxy:-}"
 export MODEL_CONTEXT="${MODEL_CONTEXT:-32768}"
 case "$MODEL_PROFILE" in deepseek|nemotron) ;; *) echo "Invalid MODEL_PROFILE" >&2; exit 2;; esac
+# Refuse a first v0.14.3 launch against known existing storage until the
+# operator has preserved a separate, pre-migration backup. No auto-rollback.
+version_marker="$DATA_DIR/.private-stack-webui-version"
+if [[ "$(cat "$version_marker" 2>/dev/null || true)" != 0.14.3 ]]; then
+  if [[ -e "$DATA_DIR/webui.db" || -e "$DATA_DIR/.secrets/WEBUI_SECRET_KEY" ||
+        -e "${PG_BACKUP_DIR:-/workspace/postgres-backups}/latest.dump" ||
+        -e "${PG_LOCAL_ROOT:-/var/lib/pg-stack}/data/PG_VERSION" ||
+        -e "${QDRANT_BACKUP_DIR:-/workspace/qdrant-backups}/latest.snapshot" ||
+        -d "${QDRANT_LOCAL_ROOT:-/var/lib/qdrant}/storage" ]]; then
+    if [[ "${WEBUI_UPGRADE_BACKUP_CONFIRMED:-false}" != true ]]; then
+      echo "Open WebUI 0.14.3 upgrade requires separate verified pre-upgrade backups. See README; set WEBUI_UPGRADE_BACKUP_CONFIRMED=true only after backing up." >&2
+      exit 2
+    fi
+  fi
+fi
 mkdir -p "$DATA_DIR" "$HF_HOME"
 export SENTENCE_TRANSFORMERS_HOME="${SENTENCE_TRANSFORMERS_HOME:-$HF_HOME/hub}"
 mkdir -p "$SENTENCE_TRANSFORMERS_HOME"
@@ -82,6 +100,9 @@ fi
 # Prevent title/tag/query generation from invoking three-stage research runs.
 export TASK_MODEL_EXTERNAL="${TASK_MODEL_EXTERNAL:-nemotron}"
 case "$TASK_MODEL_EXTERNAL" in nemotron|deepseek) ;; *) echo "Invalid TASK_MODEL_EXTERNAL: select a base alias" >&2; exit 2;; esac
+# v0.14 renames the background task model. Set both aliases explicitly.
+export SYSTEM_MODEL_EXTERNAL="$TASK_MODEL_EXTERNAL"
+export DEFAULT_MODEL_PARAMS='{"function_calling":"legacy"}'
 # Avoid unnecessary single-GPU model switching; keep RAG query generation available.
 export ENABLE_TITLE_GENERATION="${ENABLE_TITLE_GENERATION:-false}"
 export ENABLE_TAGS_GENERATION="${ENABLE_TAGS_GENERATION:-false}"
@@ -158,5 +179,19 @@ fi
 # Scope GPU isolation to the retrieval/WebUI processes, not the inference router.
 CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false check-retrieval --prepare
 env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
+# Record only a successfully started application with a working database.
+webui_ready=false
+for ((i=0; i<${WEBUI_READY_TIMEOUT:-1200}; i++)); do
+  if curl -fsS --max-time 2 http://127.0.0.1:8080/ready >/dev/null 2>&1; then
+    printf '%s
+' 0.14.3 > "$version_marker.tmp"
+    mv -f "$version_marker.tmp" "$version_marker"
+    webui_ready=true
+    break
+  fi
+  for p in "${pids[@]}" "${db_pids[@]}"; do kill -0 "$p" 2>/dev/null || exit 1; done
+  sleep 1
+done
+[[ "$webui_ready" == true ]] || { echo "WebUI readiness timed out" >&2; exit 1; }
 wait -n "${pids[@]}" "${db_pids[@]}"
 exit 1

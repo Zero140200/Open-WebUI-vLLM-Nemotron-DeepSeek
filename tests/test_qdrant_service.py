@@ -7,6 +7,9 @@ import sys
 import tempfile
 import time
 import unittest
+from uuid import uuid4
+from urllib.request import urlopen
+from urllib.error import URLError
 
 from qdrant_client import QdrantClient, models
 
@@ -59,6 +62,22 @@ class QdrantPersistenceTest(unittest.TestCase):
                 client.create_collection("smoke", vectors_config=models.VectorParams(size=3, distance=models.Distance.COSINE))
                 client.upsert("smoke", [models.PointStruct(id=123, vector=[0.1, 0.2, 0.3], payload={"text": "restore-test"})], wait=True)
                 self.assertEqual(client.count("smoke", exact=True).count, 1)
+                os.environ.update(DATA_DIR=str(root / "webui"), APP_DB="sqlite",
+                                  DATABASE_URL=f"sqlite:///{root / 'webui.db'}",
+                                  WEBUI_SECRET_KEY="ci-only-test-secret",
+                                  QDRANT_URI="http://127.0.0.1:6333",
+                                  QDRANT_API_KEY="test-only-key", ENABLE_PERSISTENT_CONFIG="false")
+                (root / "webui").mkdir()
+                from open_webui.retrieval.vector.dbs.qdrant_multitenancy import QdrantClient as WebUIQdrant
+                adapter = WebUIQdrant()
+                for tenant, label in [("ci-knowledge-a", "alpha"), ("ci-knowledge-b", "beta")]:
+                    adapter.insert(tenant, [{"id": str(uuid4()), "text": label, "vector": [0.1, 0.2, 0.3], "metadata": {"source": label}}])
+                def verify_adapter():
+                    self.assertEqual(adapter.search("ci-knowledge-a", [[0.1, 0.2, 0.3]], filter={"source": "alpha"}).documents, [["alpha"]])
+                    self.assertEqual(adapter.get("ci-knowledge-b").documents, [["beta"]])
+                    self.assertIn("ci-knowledge-a", adapter.list_collections())
+                verify_adapter()
+                adapter.client.close()
                 stop()
                 self.assertTrue((backup / "latest.snapshot").is_file())
                 # Simulate migration to a fresh container disk while retaining the backup.
@@ -67,6 +86,42 @@ class QdrantPersistenceTest(unittest.TestCase):
                 points = client.retrieve("smoke", [123], with_payload=True)
                 self.assertEqual(points[0].payload["text"], "restore-test")
                 self.assertEqual(client.count("smoke", exact=True).count, 1)
+                adapter = WebUIQdrant()
+                verify_adapter()
+                adapter.client.close()
+                # Exercise the actual HTTP app lifespan and readiness without
+                # fetching model weights or sending data to an external provider.
+                smoke_env = dict(os.environ, OFFLINE_MODE="true", HF_HUB_OFFLINE="1",
+                                 ENABLE_PLUGINS="false", ENABLE_TOOLS="false",
+                                 ENABLE_FUNCTIONS="false", ENABLE_TOOL_SERVERS="false",
+                                 ENABLE_WEB_SEARCH="false", ENABLE_AUTOMATIONS="false",
+                                 ENABLE_OLLAMA_API="false", ENABLE_OPENAI_API="false",
+                                 EMBEDDING_ENGINE="openai", RERANKING_MODEL="",
+                                 RAG_RERANKING_MODEL="", ENABLE_HYBRID_SEARCH="false",
+                                 CORS_ALLOW_ORIGIN="http://127.0.0.1:8090",
+                                 OPENAI_API_BASE_URL="http://127.0.0.1:8000/v1",
+                                 OPENAI_API_BASE_URLS="http://127.0.0.1:8000/v1",
+                                 WEBUI_AUTH="true", ENABLE_SIGNUP="false")
+                app = subprocess.Popen(["/opt/webui/bin/open-webui", "serve", "--host", "127.0.0.1", "--port", "8090"], env=smoke_env)
+                try:
+                    deadline = time.monotonic() + 180
+                    while time.monotonic() < deadline:
+                        self.assertIsNone(app.poll(), "WebUI exited before readiness")
+                        try:
+                            with urlopen("http://127.0.0.1:8090/ready", timeout=2) as response:
+                                if response.status == 200:
+                                    break
+                        except (URLError, TimeoutError):
+                            time.sleep(1)
+                    else:
+                        self.fail("WebUI readiness timeout")
+                finally:
+                    app.terminate()
+                    try:
+                        app.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        app.kill()
+                        app.wait()
             finally:
                 stop()
 

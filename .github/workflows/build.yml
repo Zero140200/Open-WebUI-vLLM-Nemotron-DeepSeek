@@ -17,8 +17,8 @@ jobs:
           python-version: '3.11'
       - name: Install CPU retrieval dependencies
         run: |
-          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install sentence-transformers==5.1.1 sentencepiece
+          python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install sentence-transformers==5.7.0 transformers==5.5.4 sentencepiece
       - name: Load real BGE models and validate synthetic retrieval
         env:
           HF_HOME: ${{ runner.temp }}/retrieval-hf
@@ -57,10 +57,20 @@ jobs:
         run: docker run --rm --entrypoint evaluate-evidence stack:ci --help
       - name: Test model discovery and switching (CPU mock workers)
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_router.py
-      - name: Test Qdrant snapshot and restore with a real vector
+      - name: Test restricted public legal lookup and model router
+        run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_legal_research.py
+      - name: Test native Qdrant adapter, snapshot/restore and WebUI HTTP readiness
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_qdrant_service.py
-      - name: Test PostgreSQL, encrypted LangGraph checkpoints and logical backup/restore
+      - name: Test fresh PostgreSQL, encrypted LangGraph checkpoints and logical backup/restore
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_postgres_service.py
+      - name: Test real v0.6.32 to v0.14.3 PostgreSQL migration (synthetic data)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" --entrypoint bash stack:ci -ec '
+            python3 -m venv /tmp/legacy-webui
+            /tmp/legacy-webui/bin/pip install --no-cache-dir --no-deps open-webui==0.6.32
+            /tmp/legacy-webui/bin/pip install --no-cache-dir -r /src/tests/legacy-migration-requirements.txt
+            LEGACY_WEBUI_PYTHON=/tmp/legacy-webui/bin/python /opt/webui/bin/python -B /src/tests/test_postgres_service.py
+          '
       - name: Verify inference dependencies and CLI
         run: |
           docker run --rm --entrypoint bash stack:ci -c 'set -e; command -v gcc; command -v g++; command -v ffmpeg; command -v vllm; echo "GPU CLI initialization deferred to GPU runtime"'

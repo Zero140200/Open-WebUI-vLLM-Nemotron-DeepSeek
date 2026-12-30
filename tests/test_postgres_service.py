@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from urllib.parse import quote
+from psycopg2.extras import Json
 
 import psycopg2
 
@@ -56,17 +57,46 @@ class PostgresPersistenceTest(unittest.TestCase):
                 start()
                 # Verify the exact bundled Open WebUI connector and initial migrations.
                 migration_env = dict(os.environ, DATABASE_URL=app_url,
-                                     DATA_DIR=str(root / "webui"), WEBUI_SECRET_KEY="ci-only-test-secret")
+                                     DATA_DIR=str(root / "webui"), WEBUI_SECRET_KEY="ci-only-test-secret",
+                                     VECTOR_DB="qdrant", OFFLINE_MODE="true", ENABLE_PERSISTENT_CONFIG="false")
                 for key in ("DATABASE_TYPE", "DATABASE_USER", "DATABASE_PASSWORD",
                             "DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME"):
                     migration_env.pop(key, None)
                 (root / "webui").mkdir()
+                # Reproduce the real old schema using the exact prior WebUI wheel.
+                # The optional path is supplied by CI, not included in the final image.
+                legacy_python = os.environ.get("LEGACY_WEBUI_PYTHON")
+                if legacy_python:
+                    subprocess.run([legacy_python, "-c",
+                                    "import open_webui.config; "
+                                    "from open_webui.internal.db import engine; "
+                                    "from sqlalchemy import text; "
+                                    "from alembic.script import ScriptDirectory; "
+                                    "from open_webui.env import OPEN_WEBUI_DIR; "
+                                    "head=ScriptDirectory(str(OPEN_WEBUI_DIR / 'migrations')).get_current_head(); "
+                                    "c=engine.connect(); assert c.execute(text('SELECT version_num FROM alembic_version')).scalar() == head; c.close()"],
+                                   env=migration_env, check=True, timeout=180)
+                    with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
+                        cur.execute("""INSERT INTO "user" (id, name, email, role, profile_image_url, created_at, updated_at, last_active_at)
+                                    VALUES ('ci-user', 'Synthetic User', 'synthetic@example.invalid', 'admin', '', 1700000000, 1700000000, 1700000000)""")
+                        cur.execute("INSERT INTO folder (id, user_id, name, created_at, updated_at) VALUES ('ci-folder', 'ci-user', 'Synthetic Folder', 1700000000, 1700000000)")
+                        cur.execute("INSERT INTO chat (id, user_id, title, chat, folder_id, created_at, updated_at) VALUES ('ci-chat', 'ci-user', 'Synthetic Chat', %s, 'ci-folder', 1700000000, 1700000000)",
+                                    (Json({"title": "Synthetic Chat", "history": {"messages": {}, "currentId": None}, "messages": []}),))
                 subprocess.run([sys.executable, "-c",
+                                "import open_webui.config; "
                                 "from open_webui.internal.db import engine; "
+                                "from alembic.script import ScriptDirectory; "
+                                "from open_webui.env import OPEN_WEBUI_DIR; "
+                                "head=ScriptDirectory(str(OPEN_WEBUI_DIR / 'migrations')).get_current_head(); "
                                 "from sqlalchemy import text; "
-                                "c=engine.connect(); assert c.execute(text('SELECT 1')).scalar() == 1; c.close()"],
+                                "c=engine.connect(); assert c.execute(text('SELECT version_num FROM alembic_version')).scalar() == head; c.close()"],
                                env=migration_env, check=True, timeout=120)
                 with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
+                    if legacy_python:
+                        cur.execute("SELECT title, folder_id FROM chat WHERE id='ci-chat'")
+                        self.assertEqual(cur.fetchone(), ("Synthetic Chat", "ci-folder"))
+                        cur.execute("SELECT name FROM folder WHERE id='ci-folder'")
+                        self.assertEqual(cur.fetchone()[0], "Synthetic Folder")
                     cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")
                     self.assertFalse(cur.fetchone()[0])
                     cur.execute("CREATE TABLE persistence_smoke (id integer PRIMARY KEY, value text)")
@@ -85,6 +115,9 @@ class PostgresPersistenceTest(unittest.TestCase):
                 shutil.rmtree(local)
                 start()
                 with psycopg2.connect(app_url) as conn, conn.cursor() as cur:
+                    if legacy_python:
+                        cur.execute("SELECT title, folder_id FROM chat WHERE id='ci-chat'")
+                        self.assertEqual(cur.fetchone(), ("Synthetic Chat", "ci-folder"))
                     cur.execute("SELECT value FROM persistence_smoke WHERE id=1")
                     self.assertEqual(cur.fetchone()[0], "preserve this")
                 subprocess.run(["/opt/agent/bin/python", agent_test, "restore", checkpoint_id],

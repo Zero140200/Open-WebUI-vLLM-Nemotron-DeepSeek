@@ -4,6 +4,7 @@
 !private_webui_patch.py
 !privacy_config.py
 !model_router.py
+!legal_research.py
 !qdrant_service.py
 !postgres_service.py
 !agent_service.py
