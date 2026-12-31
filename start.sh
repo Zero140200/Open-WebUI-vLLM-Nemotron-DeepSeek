@@ -31,21 +31,9 @@ export CORS_ALLOW_ORIGIN
 export NO_PROXY="127.0.0.1,localhost,${NO_PROXY:-}" no_proxy="127.0.0.1,localhost,${no_proxy:-}"
 export MODEL_CONTEXT="${MODEL_CONTEXT:-32768}"
 case "$MODEL_PROFILE" in deepseek|nemotron) ;; *) echo "Invalid MODEL_PROFILE" >&2; exit 2;; esac
-# Refuse a first v0.14.3 launch against known existing storage until the
-# operator has preserved a separate, pre-migration backup. No auto-rollback.
-version_marker="$DATA_DIR/.private-stack-webui-version"
-if [[ "$(cat "$version_marker" 2>/dev/null || true)" != 0.14.3 ]]; then
-  if [[ -e "$DATA_DIR/webui.db" || -e "$DATA_DIR/.secrets/WEBUI_SECRET_KEY" ||
-        -e "${PG_BACKUP_DIR:-/workspace/postgres-backups}/latest.dump" ||
-        -e "${PG_LOCAL_ROOT:-/var/lib/pg-stack}/data/PG_VERSION" ||
-        -e "${QDRANT_BACKUP_DIR:-/workspace/qdrant-backups}/latest.snapshot" ||
-        -d "${QDRANT_LOCAL_ROOT:-/var/lib/qdrant}/storage" ]]; then
-    if [[ "${WEBUI_UPGRADE_BACKUP_CONFIRMED:-false}" != true ]]; then
-      echo "Open WebUI 0.14.3 upgrade requires separate verified pre-upgrade backups. See README; set WEBUI_UPGRADE_BACKUP_CONFIRMED=true only after backing up." >&2
-      exit 2
-    fi
-  fi
-fi
+# Evaluate legacy storage before creating data or secrets, and record approval
+# to distinguish an interrupted fresh bootstrap from an unapproved upgrade.
+/opt/webui/bin/python /opt/router/upgrade_guard.py begin
 mkdir -p "$DATA_DIR" "$HF_HOME"
 export SENTENCE_TRANSFORMERS_HOME="${SENTENCE_TRANSFORMERS_HOME:-$HF_HOME/hub}"
 mkdir -p "$SENTENCE_TRANSFORMERS_HOME"
@@ -183,9 +171,7 @@ env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKE
 webui_ready=false
 for ((i=0; i<${WEBUI_READY_TIMEOUT:-1200}; i++)); do
   if curl -fsS --max-time 2 http://127.0.0.1:8080/ready >/dev/null 2>&1; then
-    printf '%s
-' 0.14.3 > "$version_marker.tmp"
-    mv -f "$version_marker.tmp" "$version_marker"
+    /opt/webui/bin/python /opt/router/upgrade_guard.py ready
     webui_ready=true
     break
   fi

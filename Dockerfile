@@ -41,6 +41,7 @@ RUN if ! /opt/qdrant/qdrant --version; then curl -fsSL --retry 3 https://github.
 COPY qdrant_service.py /opt/router/qdrant_service.py
 COPY postgres_service.py /opt/router/postgres_service.py
 COPY start.sh /usr/local/bin/start-stack
+COPY upgrade_guard.py /opt/router/upgrade_guard.py
 COPY model_router.py /opt/router/model_router.py
 COPY legal_research.py /opt/router/legal_research.py
 # Isolate agent dependencies from Open WebUI and vLLM's Python environments.

@@ -1,6 +1,7 @@
 **
 !Dockerfile
 !start.sh
+!upgrade_guard.py
 !private_webui_patch.py
 !privacy_config.py
 !model_router.py
