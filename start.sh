@@ -30,7 +30,7 @@ export CORS_ALLOW_ORIGIN
 # Internal loopback traffic must not traverse an external HTTP proxy.
 export NO_PROXY="127.0.0.1,localhost,${NO_PROXY:-}" no_proxy="127.0.0.1,localhost,${no_proxy:-}"
 export MODEL_CONTEXT="${MODEL_CONTEXT:-32768}"
-case "$MODEL_PROFILE" in deepseek|nemotron) ;; *) echo "Invalid MODEL_PROFILE" >&2; exit 2;; esac
+case "$MODEL_PROFILE" in deepseek|nemotron|qwen) ;; *) echo "Invalid MODEL_PROFILE" >&2; exit 2;; esac
 # Evaluate legacy storage before creating data or secrets, and record approval
 # to distinguish an interrupted fresh bootstrap from an unapproved upgrade.
 /opt/webui/bin/python /opt/router/upgrade_guard.py begin
@@ -80,7 +80,7 @@ case "$VECTOR_DB" in
   chroma) echo "Using ChromaDB rollback mode" ;;
   *) echo "Unsupported VECTOR_DB; use qdrant or chroma" >&2; exit 2 ;;
 esac
-# Force one internal router connection for both models.
+# Force one internal router connection for all base models.
 export OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1
 export OPENAI_API_BASE_URLS="$OPENAI_API_BASE_URL"
 export OPENAI_API_KEYS="$OPENAI_API_KEY"
@@ -91,7 +91,7 @@ if [[ "$APP_DB" != postgresql ]]; then
 fi
 # Prevent title/tag/query generation from invoking three-stage research runs.
 export TASK_MODEL_EXTERNAL="${TASK_MODEL_EXTERNAL:-nemotron}"
-case "$TASK_MODEL_EXTERNAL" in nemotron|deepseek) ;; *) echo "Invalid TASK_MODEL_EXTERNAL: select a base alias" >&2; exit 2;; esac
+case "$TASK_MODEL_EXTERNAL" in nemotron|deepseek|qwen) ;; *) echo "Invalid TASK_MODEL_EXTERNAL: select a base alias" >&2; exit 2;; esac
 # v0.14 renames the background task model. Set both aliases explicitly.
 export SYSTEM_MODEL_EXTERNAL="$TASK_MODEL_EXTERNAL"
 export DEFAULT_MODEL_PARAMS='{"function_calling":"legacy"}'

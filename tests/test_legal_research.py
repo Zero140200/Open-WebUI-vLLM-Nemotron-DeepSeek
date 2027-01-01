@@ -169,7 +169,7 @@ class RouterTest(unittest.TestCase):
              TestClient(router.app) as client:
             self.assertEqual(client.get("/v1/models").status_code, 401)
             ids = {m["id"] for m in client.get("/v1/models", headers=AUTH).json()["data"]}
-            self.assertEqual(ids, {"deepseek", "nemotron", legal.ALIAS})
+            self.assertEqual(ids, {"deepseek", "nemotron", "qwen", legal.ALIAS})
             self.assertEqual(client.get("/v1/models/" + legal.ALIAS, headers=AUTH).status_code, 200)
             url = "/v1/chat/completions"
             self.assertEqual(client.post(url, json=payload(legal.CATALOG_COMMAND)).status_code, 401)

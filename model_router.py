@@ -1,4 +1,4 @@
-"""One GPU, two model aliases, and optional bounded research services."""
+"""One GPU, three model aliases, and optional bounded research services."""
 import asyncio
 import contextlib
 import hmac
@@ -21,10 +21,11 @@ log = logging.getLogger("uvicorn.error")
 PROFILES = {
     "deepseek": ("casperhansen/deepseek-r1-distill-qwen-32b-awq", "deepseek_r1"),
     "nemotron": ("nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4", "nemotron_v3"),
+    "qwen": ("Qwen/Qwen3-32B-AWQ", "qwen3"),
 }
 DEFAULT = os.environ.get("MODEL_PROFILE", "deepseek")
 if DEFAULT not in PROFILES:
-    raise ValueError("MODEL_PROFILE must be deepseek or nemotron")
+    raise ValueError("MODEL_PROFILE must be one of: " + ", ".join(PROFILES))
 ALIASES = [DEFAULT] + [alias for alias in PROFILES if alias != DEFAULT]
 AGENT_ALIAS = "langgraph-evidence"
 LEGAL_ALIAS = legal_research.ALIAS
@@ -208,8 +209,11 @@ def authorized(request):
 
 
 def model_card(alias):
-    lengths = [int(setting(model, "MODEL_CONTEXT", str(CONTEXT))) for model in PROFILES]
-    length = (2048 if alias == LEGAL_ALIAS else min(lengths) if alias == AGENT_ALIAS
+    # LangGraph still uses only DeepSeek and Nemotron; Qwen context overrides
+    # must not alter the advertised workflow context.
+    length = (2048 if alias == LEGAL_ALIAS else
+              min(int(setting(model, "MODEL_CONTEXT", str(CONTEXT)))
+                  for model in ("deepseek", "nemotron")) if alias == AGENT_ALIAS
               else int(setting(alias, "MODEL_CONTEXT", str(CONTEXT))))
     return {"id": alias, "object": "model", "created": 0, "owned_by": "local",
             "root": alias, "max_model_len": length}

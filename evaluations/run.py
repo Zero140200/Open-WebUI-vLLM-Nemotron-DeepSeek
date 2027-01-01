@@ -13,7 +13,16 @@ import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 ENDPOINT = "http://127.0.0.1:8000/v1/chat/completions"
-MODELS = ("deepseek", "nemotron")
+LEGACY_MODELS = ("deepseek", "nemotron")
+MODELS = (*LEGACY_MODELS, "qwen")
+
+
+def selected_models(selection):
+    if selection == "all":
+        return MODELS
+    if selection == "both":
+        return LEGACY_MODELS
+    return (selection,)
 
 
 def load_cases(path):
@@ -90,7 +99,8 @@ def evaluate(model, case, profile, prompt, max_tokens, role, key, timeout, reque
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=(*MODELS, "both"), default="both")
+    parser.add_argument("--model", choices=(*MODELS, "both", "all"), default="both",
+                        help="both = existing DeepSeek/Nemotron pair; all = all three base models")
     parser.add_argument("--mode", choices=("baseline", "guided", "both"), default="guided")
     parser.add_argument("--prompt-role", choices=("system", "user"), default="system")
     parser.add_argument("--max-tokens", type=int, default=4096)
@@ -115,7 +125,7 @@ def main():
     cases = load_cases(ROOT / "evaluations/cases.json")
     prompt = (ROOT / "prompts/evidence-review.md").read_text(encoding="utf-8")
     prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()
-    models = MODELS if args.model == "both" else (args.model,)
+    models = selected_models(args.model)
     modes = ("baseline", "guided") if args.mode == "both" else (args.mode,)
     args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = args.output_dir / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex + ".jsonl")

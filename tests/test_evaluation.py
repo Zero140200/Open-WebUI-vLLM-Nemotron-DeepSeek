@@ -16,6 +16,12 @@ class EvaluationTest(unittest.TestCase):
         self.prompt = (ROOT / "prompts/evidence-review.md").read_text()
         self.case = self.cases[0]
 
+    def test_qwen_and_compatible_model_selection(self):
+        self.assertEqual(runner.selected_models("all"), ("deepseek", "nemotron", "qwen"))
+        self.assertEqual(runner.selected_models("both"), ("deepseek", "nemotron"))
+        self.assertEqual(runner.selected_models("qwen"), ("qwen",))
+        self.assertEqual(runner.payload("qwen", "question", "guided", self.prompt, 4096)["model"], "qwen")
+
     def test_fixture_coverage_and_payload(self):
         self.assertEqual(len(self.cases), 5)
         self.assertEqual(len({c["id"] for c in self.cases}), 5)

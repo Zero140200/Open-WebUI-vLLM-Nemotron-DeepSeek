@@ -6,7 +6,7 @@ This optional feature is a discovery aid, not a source of legal advice, a compre
 
 1. Create or open your private Legal Authorities Knowledge collection (for example, K09 — Legal Authorities). Do not put private evidentiary records in the public lookup chat.
 2. Import only lawfully obtained public opinions, statutes, court rules and amendments. Keep original PDF copies, date retrieved, issuing court, official URL and page numbers; OCR scanned sources if necessary and verify the actual indexed text.
-3. Use Nemotron or DeepSeek for local research/synthesis with the private Knowledge collection attached. Have the other model independently review and verify the original opinion, exact quotation, pinpoint, jurisdiction, publication status, applicability, adverse decisions and subsequent treatment. Neither model is a citator.
+3. Use Nemotron, DeepSeek or Qwen for local research/synthesis with the private Knowledge collection attached. Have another model independently review and verify the original opinion, exact quotation, pinpoint, jurisdiction, publication status, applicability, adverse decisions and subsequent treatment. Neither model is a citator.
 4. Do not automatically treat model outputs or discovered cases as verified. Keep an authority register with source, retrieval date, disposition, review status, later treatment, applicability and limitations. Never include a citation in a filing solely because it was returned by this search.
 
 ## B. Enable dedicated public lookup
@@ -63,6 +63,6 @@ Offline regression tests are run by the existing router test gate:
 
     python -B tests/test_legal_research.py
 
-They use synthetic data and intercept outbound HTTP. On the live pod use a public catalog command, then a known public citation (e.g. 466 U.S. 668) and a generic topic. Confirm links point to the reported opinions, metadata is accurate, and unauthorized/free-text requests fail without producing results. Verify that normal Nemotron/DeepSeek/optional LangGraph chats and private knowledge retrieval still work, that general Web Search is off, and that logs contain no token. Test with no private records or actual case details. API rate-limit, credential/entitlement, connectivity and live Open WebUI UI behavior cannot be proven by offline tests.
+They use synthetic data and intercept outbound HTTP. On the live pod use a public catalog command, then a known public citation (e.g. 466 U.S. 668) and a generic topic. Confirm links point to the reported opinions, metadata is accurate, and unauthorized/free-text requests fail without producing results. Verify that normal Nemotron/DeepSeek/Qwen/optional LangGraph chats and private knowledge retrieval still work, that general Web Search is off, and that logs contain no token. Test with no private records or actual case details. API rate-limit, credential/entitlement, connectivity and live Open WebUI UI behavior cannot be proven by offline tests.
 
 Disable the feature by removing the token and setting `ENABLE_LEGAL_RESEARCH=false`; restart or redeploy with the existing persisted data. The alias disappears. No schema migration or auto-import was introduced. Revoking an exposed token is still necessary; removing the environment variable alone does not revoke the remote credential. Keep independent backups.

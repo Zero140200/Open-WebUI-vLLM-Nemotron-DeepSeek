@@ -65,7 +65,7 @@ class RouterTest(unittest.TestCase):
         with patch.object(router, "UPSTREAM", f"http://127.0.0.1:{port}"),              patch.object(router, "worker_command", side_effect=command),              patch.object(router, "START_TIMEOUT", 10), TestClient(router.app) as client:
             self.assertEqual(client.get("/v1/models").status_code, 401)
             ids = {r["id"] for r in client.get("/v1/models", headers=auth).json()["data"]}
-            self.assertEqual(ids, {"deepseek", "nemotron"})
+            self.assertEqual(ids, {"deepseek", "nemotron", "qwen"})
             self.assertIsNone(client.get("/status", headers=auth).json()["active"])
             url = "/v1/chat/completions"
             self.assertEqual(client.post(url, headers=auth, json={"model": "invalid"}).status_code, 404)
@@ -83,11 +83,22 @@ class RouterTest(unittest.TestCase):
                 self.assertIn("nemotron", response.read().decode())
                 self.assertEqual(client.get("/status", headers=auth).json()["active"], "nemotron")
             with patch.object(router, "worker_command", side_effect=lambda _: command("fail")):
+                self.assertEqual(client.post(url, headers=auth, json={"model": "qwen"}).status_code, 503)
+            qwen = client.post(url, headers=auth, json={"model": "qwen"}).json()
+            self.assertEqual(qwen["model"], "qwen")
+            self.assertNotEqual(nem["pid"], qwen["pid"])
+            self.assertEqual(client.get("/status", headers=auth).json()["active"], "qwen")
+            self.assertEqual(client.get("/v1/models/qwen", headers=auth).status_code, 200)
+            with client.stream("POST", url, headers=auth, json={"model": "qwen", "stream": True}) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("qwen", response.read().decode())
+            self.assertEqual(client.post(url, headers=auth, json={"model": "qwen"}).json()["pid"], qwen["pid"])
+            with patch.object(router, "worker_command", side_effect=lambda _: command("fail")):
                 self.assertEqual(client.post(url, headers=auth, json={"model": "deepseek"}).status_code, 503)
             second = client.post(url, headers=auth, json={"model": "deepseek"}).json()
             self.assertEqual(second["model"], "deepseek")
             self.assertNotEqual(first["pid"], second["pid"])
-            self.assertEqual(len(client.get("/v1/models", headers=auth).json()["data"]), 2)
+            self.assertEqual(len(client.get("/v1/models", headers=auth).json()["data"]), 3)
         self.assertIsNone(router.worker.proc)
 
     def test_public_legal_lookup_regressions(self):
@@ -103,6 +114,26 @@ class RouterTest(unittest.TestCase):
             self.assertIn("--disable-uvicorn-access-log", args)
             self.assertEqual(args[args.index("--kv-cache-dtype") + 1], "bfloat16")
             self.assertEqual(args[args.index("--max-model-len") + 1], "8192")
+
+    def test_qwen_profile_and_context(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(router, "CONTEXT", 32768):
+            args = router.worker_command("qwen")
+            self.assertEqual(args[:3], ["vllm", "serve", "Qwen/Qwen3-32B-AWQ"])
+            self.assertEqual(args[args.index("--reasoning-parser") + 1], "qwen3")
+            self.assertEqual(args[args.index("--served-model-name") + 1], "qwen")
+            self.assertEqual(args[args.index("--max-model-len") + 1], "32768")
+            self.assertNotIn("--moe-backend", args)
+            self.assertIn("--no-enable-log-requests", args)
+            self.assertEqual(router.model_card("qwen")["max_model_len"], 32768)
+            with patch.dict(os.environ, {"QWEN_MODEL_CONTEXT": "8192", "QWEN_KV_CACHE_DTYPE": "auto",
+                                         "QWEN_MODEL_REVISION": "test-revision", "QWEN_MODEL_ID": "local/qwen"}):
+                args = router.worker_command("qwen")
+                self.assertEqual(args[2], "local/qwen")
+                self.assertEqual(args[args.index("--revision") + 1], "test-revision")
+                self.assertEqual(args[args.index("--max-model-len") + 1], "8192")
+                self.assertEqual(args[args.index("--kv-cache-dtype") + 1], "auto")
+                self.assertEqual(router.model_card("qwen")["max_model_len"], 8192)
+                self.assertEqual(router.model_card(router.AGENT_ALIAS)["max_model_len"], 32768)
 
     def test_agent_discovery_proxy_stream_no_gpu_worker(self):
         with socket.socket() as sock:
@@ -126,7 +157,7 @@ class RouterTest(unittest.TestCase):
                  TestClient(router.app) as client:
                 self.assertEqual(client.get("/v1/models").status_code, 401)
                 ids = {row["id"] for row in client.get("/v1/models", headers=auth).json()["data"]}
-                self.assertEqual(ids, {"deepseek", "nemotron", alias})
+                self.assertEqual(ids, {"deepseek", "nemotron", "qwen", alias})
                 self.assertEqual(client.get(f"/v1/models/{alias}", headers=auth).status_code, 200)
                 url = "/v1/chat/completions"
                 response = client.post(url, headers=auth, json={"model": alias})
