@@ -1,7 +1,7 @@
 FROM qdrant/qdrant:v1.14.1 AS qdrant
 FROM vllm/vllm-openai:v0.27.1
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends curl tini ca-certificates python3-venv build-essential python3-dev libgomp1 libgl1 libglib2.0-0 ffmpeg git libunwind8 util-linux gpg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl tini ca-certificates openssl python3-venv build-essential python3-dev libgomp1 libgl1 libglib2.0-0 ffmpeg git libunwind8 util-linux gpg && rm -rf /var/lib/apt/lists/*
 # Pin PostgreSQL major 16 from the upstream signed APT repository.
 RUN set -eux; \
     . /etc/os-release; \
@@ -54,11 +54,11 @@ COPY prompts /opt/evidence/prompts
 COPY evaluations /opt/evidence/evaluations
 RUN chmod 755 /opt/evidence/evaluations/run.py && ln -s /opt/evidence/evaluations/run.py /usr/local/bin/evaluate-evidence
 RUN chmod 755 /usr/local/bin/start-stack && /opt/webui/bin/python -c "import fastapi, httpx, uvicorn, qdrant_client, psycopg2, psycopg" && /opt/qdrant/qdrant --version && pg_dump --version
-ENV DATA_DIR=/workspace/webui HF_HOME=/workspace/huggingface ENABLE_OLLAMA_API=false WEBUI_AUTH=true OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1 ENABLE_PERSISTENT_CONFIG=false VECTOR_DB=qdrant QDRANT_URI=http://127.0.0.1:6333 QDRANT_ON_DISK=true ENABLE_QDRANT_MULTITENANCY_MODE=true QDRANT_TIMEOUT=60 APP_DB=postgresql MODEL_CONTEXT=32768 TASK_MODEL_EXTERNAL=nemotron
+ENV DATA_DIR=/workspace/webui HF_HOME=/workspace/huggingface ENABLE_OLLAMA_API=false WEBUI_AUTH=true OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1 ENABLE_PERSISTENT_CONFIG=false VECTOR_DB=qdrant QDRANT_URI=https://127.0.0.1:6333 QDRANT_TLS_DIR=/run/qdrant-stack-tls QDRANT_PREFER_GRPC=false QDRANT_ON_DISK=true ENABLE_QDRANT_MULTITENANCY_MODE=true QDRANT_TIMEOUT=60 APP_DB=postgresql MODEL_CONTEXT=32768 TASK_MODEL_EXTERNAL=nemotron
 # Pinned Open WebUI 0.14.3 accepts these RAG_* config aliases. Keep the WebUI CPU-only.
 ENV RAG_EMBEDDING_ENGINE="" RAG_EMBEDDING_MODEL=BAAI/bge-m3 RAG_EMBEDDING_MODEL_AUTO_UPDATE=false RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE=false RAG_RERANKING_ENGINE="" RAG_RERANKING_MODEL=BAAI/bge-reranker-v2-m3 RAG_RERANKING_MODEL_AUTO_UPDATE=false RAG_RERANKING_MODEL_TRUST_REMOTE_CODE=false ENABLE_RAG_HYBRID_SEARCH=true RAG_TOP_K=10 RAG_TOP_K_RERANKER=5 RAG_EMBEDDING_BATCH_SIZE=4 USE_CUDA_DOCKER=false HF_HUB_DOWNLOAD_TIMEOUT=180
 ENV ENABLE_LEGAL_RESEARCH=false
 ENV ENABLE_LANGGRAPH=true AGENT_REVIEW_TOKENS=8192 AGENT_FINAL_TOKENS=8192 AGENT_INITIAL_TOKENS=4096 AGENT_MAX_ATTEMPTS=2 AGENT_NEMOTRON_THINKING_TOKENS=2048 AGENT_STAGE_TIMEOUT=3900 AGENT_WORKFLOW_TIMEOUT=6600 AGENT_MAX_INPUT_BYTES=160000
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=1200s CMD (test "$APP_DB" != postgresql || (test -f /run/postgres-stack.ready && pg_isready -q -h 127.0.0.1 -p 5432 -U openwebui -d openwebui)) && (test "$VECTOR_DB" != qdrant || (test -f /run/qdrant-stack.ready && curl -fsS http://127.0.0.1:6333/readyz)) && curl -fsS http://127.0.0.1:8000/health && curl -fsS http://127.0.0.1:8080/ready || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=1200s CMD (test "$APP_DB" != postgresql || (test -f /run/postgres-stack.ready && pg_isready -q -h 127.0.0.1 -p 5432 -U openwebui -d openwebui)) && (test "$VECTOR_DB" != qdrant || (test -f /run/qdrant-stack.ready && curl -fsS --noproxy 127.0.0.1 --cacert "$QDRANT_TLS_DIR/ca.pem" https://127.0.0.1:6333/readyz)) && curl -fsS http://127.0.0.1:8000/health && curl -fsS http://127.0.0.1:8080/ready || exit 1
 ENTRYPOINT ["/usr/bin/tini","-s","--","/usr/local/bin/start-stack"]

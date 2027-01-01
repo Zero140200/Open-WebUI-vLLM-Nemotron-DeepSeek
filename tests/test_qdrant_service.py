@@ -2,14 +2,16 @@
 import os
 from pathlib import Path
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import warnings
 from uuid import uuid4
 from urllib.request import urlopen
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 from qdrant_client import QdrantClient, models
 
@@ -21,9 +23,14 @@ class QdrantPersistenceTest(unittest.TestCase):
             local = root / "local"
             backup = root / "backup"
             ready = root / "ready"
+            tls = root / "tls"
+            uri = "https://127.0.0.1:6333"
             env = dict(os.environ, QDRANT_LOCAL_ROOT=str(local),
                        QDRANT_BACKUP_DIR=str(backup), QDRANT_READY_FILE=str(ready),
-                       QDRANT_API_KEY="test-only-key", QDRANT_START_TIMEOUT="90")
+                       QDRANT_API_KEY="test-only-key", QDRANT_START_TIMEOUT="90",
+                       QDRANT_TLS_DIR=str(tls))
+            # Never inherit a trust bundle from a previous test or service start.
+            env.pop("SSL_CERT_FILE", None)
             proc = None
             client = None
 
@@ -35,7 +42,23 @@ class QdrantPersistenceTest(unittest.TestCase):
                     if proc.poll() is not None:
                         self.fail(f"Qdrant supervisor exited: {proc.returncode}")
                     if ready.exists():
-                        client = QdrantClient(url="http://127.0.0.1:6333", api_key="test-only-key", timeout=10)
+                        os.environ["SSL_CERT_FILE"] = str(tls / "webui-ca-bundle.pem")
+                        with warnings.catch_warnings():
+                            warnings.filterwarnings("error", message="Api key is used with an insecure connection.")
+                            client = QdrantClient(url=uri, api_key="test-only-key", timeout=10)
+                        # HTTPS must reject unauthenticated access and untrusted certificates.
+                        trusted = ssl.create_default_context(cafile=str(tls / "ca.pem"))
+                        with self.assertRaises(HTTPError) as denied:
+                            urlopen(uri + "/collections", context=trusted, timeout=5)
+                        self.assertIn(denied.exception.code, (401, 403))
+                        denied.exception.close()
+                        with self.assertRaises(URLError) as untrusted:
+                            urlopen(uri + "/collections", context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), timeout=5)
+                        self.assertIsInstance(untrusted.exception.reason, ssl.SSLCertVerificationError)
+                        with self.assertRaises(OSError):
+                            urlopen("http://127.0.0.1:6333/collections", timeout=5)
+                        with urlopen(uri + "/readyz", context=trusted, timeout=5) as response:
+                            self.assertEqual(response.status, 200)
                         return
                     time.sleep(1)
                 self.fail("Qdrant readiness timeout")
@@ -65,7 +88,7 @@ class QdrantPersistenceTest(unittest.TestCase):
                 os.environ.update(DATA_DIR=str(root / "webui"), APP_DB="sqlite",
                                   DATABASE_URL=f"sqlite:///{root / 'webui.db'}",
                                   WEBUI_SECRET_KEY="ci-only-test-secret",
-                                  QDRANT_URI="http://127.0.0.1:6333",
+                                  QDRANT_URI=uri, QDRANT_PREFER_GRPC="false",
                                   QDRANT_API_KEY="test-only-key", ENABLE_PERSISTENT_CONFIG="false")
                 (root / "webui").mkdir()
                 from open_webui.config import STATIC_SOURCE_DIR
@@ -79,7 +102,9 @@ class QdrantPersistenceTest(unittest.TestCase):
                 self.assertTrue((bundled / "index.html").is_file())
                 favicon = (bundled / "static" / "favicon.png").read_bytes()
                 self.assertTrue(favicon.startswith(b"\x89PNG\r\n\x1a\n"))
-                adapter = WebUIQdrant()
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("error", message="Api key is used with an insecure connection.")
+                    adapter = WebUIQdrant()
                 for tenant, label in [("ci-knowledge-a", "alpha"), ("ci-knowledge-b", "beta")]:
                     adapter.insert(tenant, [{"id": str(uuid4()), "text": label, "vector": [0.1, 0.2, 0.3], "metadata": {"source": label}}])
                 def verify_adapter():
@@ -96,7 +121,9 @@ class QdrantPersistenceTest(unittest.TestCase):
                 points = client.retrieve("smoke", [123], with_payload=True)
                 self.assertEqual(points[0].payload["text"], "restore-test")
                 self.assertEqual(client.count("smoke", exact=True).count, 1)
-                adapter = WebUIQdrant()
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("error", message="Api key is used with an insecure connection.")
+                    adapter = WebUIQdrant()
                 verify_adapter()
                 adapter.client.close()
                 # Exercise the actual HTTP app lifespan and readiness without

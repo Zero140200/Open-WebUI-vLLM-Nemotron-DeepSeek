@@ -66,11 +66,15 @@ case "$APP_DB" in
   sqlite) unset DATABASE_URL; echo "Using SQLite rollback mode" ;;
   *) echo "Unsupported APP_DB; use postgresql or sqlite" >&2; exit 2 ;;
 esac
+webui_tls_env=()
 export VECTOR_DB="${VECTOR_DB:-qdrant}"
 case "$VECTOR_DB" in
   qdrant)
     load_secret QDRANT_API_KEY
-    export QDRANT_URI=http://127.0.0.1:6333
+    export QDRANT_URI=https://127.0.0.1:6333
+    export QDRANT_PREFER_GRPC=false
+    export QDRANT_TLS_DIR="${QDRANT_TLS_DIR:-/run/qdrant-stack-tls}"
+    webui_tls_env=("SSL_CERT_FILE=$QDRANT_TLS_DIR/webui-ca-bundle.pem")
     export QDRANT_READY_FILE=/run/qdrant-stack.ready
     ;;
   chroma) echo "Using ChromaDB rollback mode" ;;
@@ -166,7 +170,7 @@ fi
 # private documents occur here; the weights come from the upstream public repos.
 # Scope GPU isolation to the retrieval/WebUI processes, not the inference router.
 CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false check-retrieval --prepare
-env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
+env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN "${webui_tls_env[@]}" CUDA_VISIBLE_DEVICES="" USE_CUDA_DOCKER=false /opt/webui/bin/open-webui serve --host 0.0.0.0 --port 8080 & pids+=("$!")
 # Record only a successfully started application with a working database.
 webui_ready=false
 for ((i=0; i<${WEBUI_READY_TIMEOUT:-1200}; i++)); do

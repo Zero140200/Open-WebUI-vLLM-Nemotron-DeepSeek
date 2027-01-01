@@ -61,7 +61,9 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_router.py
       - name: Test restricted public legal lookup and model router
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_legal_research.py
-      - name: Test native Qdrant adapter, snapshot/restore and WebUI HTTP readiness
+      - name: Verify private CA generation and certificate validation (offline)
+        run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_qdrant_tls.py
+      - name: Test native Qdrant TLS, adapter, snapshot/restore and WebUI HTTP readiness
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_qdrant_service.py
       - name: Test fresh PostgreSQL, encrypted LangGraph checkpoints and logical backup/restore
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_postgres_service.py

@@ -11,10 +11,14 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import ssl
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
+
+import certifi
 
 log = logging.getLogger("qdrant-supervisor")
 logging.basicConfig(level=logging.INFO, format="%(levelname)s [qdrant-supervisor] %(message)s")
@@ -47,6 +51,66 @@ def atomic_copy(source, destination):
             temp.unlink()
 
 
+QDRANT_URL = "https://127.0.0.1:6333"
+
+
+def prepare_tls(directory):
+    """Generate a local-only CA and leaf certificate, never persist private keys.
+
+    A new CA is generated on each supervisor launch. Its signing key is destroyed
+    before the server starts. The WebUI trust bundle keeps the normal CA roots
+    (or the operator's existing bundle) in addition to this ephemeral local CA.
+    """
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        work = Path(temp)
+
+        def openssl(*args):
+            subprocess.run(["openssl", *args], cwd=work, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", "ca.key", "-out", "ca.pem", "-days", "366",
+                "-sha256", "-subj", "/CN=Private Qdrant Local CA",
+                "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        openssl("req", "-new", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", "server.key", "-out", "server.csr",
+                "-subj", "/CN=127.0.0.1")
+        (work / "server.ext").write_text(
+            "basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            "extendedKeyUsage=serverAuth\n"
+            "subjectAltName=IP:127.0.0.1,DNS:localhost\n"
+        )
+        openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem",
+                "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.pem",
+                "-days", "365", "-sha256", "-extfile", "server.ext")
+        openssl("verify", "-CAfile", "ca.pem", "-verify_ip", "127.0.0.1",
+                "server.pem")
+        base = Path(os.getenv("SSL_CERT_FILE") or certifi.where())
+        # Never make a previous generated bundle a root of trust on restart.
+        if base.resolve() == (directory / "webui-ca-bundle.pem").resolve():
+            base = Path(certifi.where())
+        (work / "webui-ca-bundle.pem").write_bytes(
+            base.read_bytes() + b"\n" + (work / "ca.pem").read_bytes()
+        )
+        for name in ("ca.pem", "server.pem", "server.key", "webui-ca-bundle.pem"):
+            (work / name).chmod(0o600)
+            os.replace(work / name, directory / name)
+    # The CA key, CSR and serial file are deleted with the temporary directory.
+    log.info("Qdrant loopback TLS certificates generated")
+
+
+def tls_opener(cafile):
+    # No external proxy and no disabled hostname/certificate verification.
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cafile))),
+    )
+
+
 class Service:
     def __init__(self):
         self.root = Path(os.getenv("QDRANT_LOCAL_ROOT", "/var/lib/qdrant")).resolve()
@@ -58,6 +122,8 @@ class Service:
         self.ready_file = Path(os.getenv("QDRANT_READY_FILE", "/run/qdrant-stack.ready"))
         self.interval = max(60, int(os.getenv("QDRANT_BACKUP_INTERVAL", "300")))
         self.start_timeout = int(os.getenv("QDRANT_START_TIMEOUT", "900"))
+        self.tls_dir = Path(os.getenv("QDRANT_TLS_DIR", "/run/qdrant-stack-tls")).resolve()
+        self.opener = None
         self.key = os.environ["QDRANT_API_KEY"]
         self.proc = None
         self.ready = False
@@ -65,9 +131,9 @@ class Service:
             raise ValueError("A private Qdrant API key is required")
 
     def request(self, path, method="GET", timeout=10):
-        req = urllib.request.Request("http://127.0.0.1:6333" + path,
+        req = urllib.request.Request(QDRANT_URL + path,
                                      headers={"api-key": self.key}, method=method)
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with self.opener.open(req, timeout=timeout) as response:
             return json.load(response)
 
     def launch(self):
@@ -81,6 +147,8 @@ class Service:
         self.backup.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.marker.exists():
             raise RuntimeError("Previous snapshot restore was interrupted; inspect local data before retrying")
+        prepare_tls(self.tls_dir)
+        self.opener = tls_opener(self.tls_dir / "ca.pem")
         command = ["/opt/qdrant/qdrant"]
         restore_local = self.root / "restore.snapshot"
         if not any(self.storage.iterdir()) and self.latest.exists():
@@ -98,6 +166,10 @@ class Service:
             "QDRANT__SERVICE__HTTP_PORT": "6333",
             "QDRANT__SERVICE__GRPC_PORT": "6334",
             "QDRANT__SERVICE__API_KEY": self.key,
+            "QDRANT__SERVICE__ENABLE_TLS": "true",
+            "QDRANT__SERVICE__VERIFY_HTTPS_CLIENT_CERTIFICATE": "false",
+            "QDRANT__TLS__CERT": str(self.tls_dir / "server.pem"),
+            "QDRANT__TLS__KEY": str(self.tls_dir / "server.key"),
             "QDRANT__STORAGE__STORAGE_PATH": str(self.storage),
             "QDRANT__STORAGE__SNAPSHOTS_PATH": str(self.snapshots),
         })
@@ -114,7 +186,7 @@ class Service:
                     self.ready_file.parent.mkdir(parents=True, exist_ok=True)
                     self.ready_file.touch(mode=0o600)
                     self.ready = True
-                    log.info("Qdrant ready")
+                    log.info("Qdrant ready (authenticated, certificate-verified HTTPS)")
                     return
             except (OSError, ValueError):
                 pass
