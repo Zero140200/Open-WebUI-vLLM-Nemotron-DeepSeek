@@ -1,4 +1,5 @@
 """Real Qdrant CPU integration: insert, snapshot, remove local data, restore."""
+from http.client import BadStatusLine
 import os
 from pathlib import Path
 import shutil
@@ -55,8 +56,11 @@ class QdrantPersistenceTest(unittest.TestCase):
                         with self.assertRaises(URLError) as untrusted:
                             urlopen(uri + "/collections", context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), timeout=5)
                         self.assertIsInstance(untrusted.exception.reason, ssl.SSLCertVerificationError)
-                        with self.assertRaises(OSError):
+                        # A TLS alert can be surfaced as BadStatusLine by urllib.
+                        # A normal plaintext HTTP error response is not a TLS rejection.
+                        with self.assertRaises((OSError, BadStatusLine)) as plaintext:
                             urlopen("http://127.0.0.1:6333/collections", timeout=5)
+                        self.assertNotIsInstance(plaintext.exception, HTTPError)
                         with urlopen(uri + "/readyz", context=trusted, timeout=5) as response:
                             self.assertEqual(response.status, 200)
                         return
