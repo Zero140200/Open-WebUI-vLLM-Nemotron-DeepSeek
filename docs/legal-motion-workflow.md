@@ -12,9 +12,9 @@ Wait for a successful CI candidate image, preserve independent backups of case f
     ENABLE_LEGAL_MOTION=true
     COURTLISTENER_API_TOKEN=<private token>
 
-Use your actual token from https://www.courtlistener.com/profile/api-token/. Never commit it, put it in a prompt, or paste logs containing it. Set `ENABLE_OFFICIAL_LEGAL_SOURCES=true` to additionally retrieve approved official court, rule and statutory resources as described in [official-source setup](official-legal-sources.md). General Web Search, direct connections and third-party tools remain off. The token is passed only to the existing local router; the agent process receives no token. No extra model downloads beyond the existing three models and no new public port or database migration are introduced.
+Use your actual token from https://www.courtlistener.com/profile/api-token/. Never commit it, put it in a prompt, or paste logs containing it. Set `ENABLE_OFFICIAL_LEGAL_SOURCES=true` to additionally retrieve approved official court, rule and statutory resources as described in [official-source setup](official-legal-sources.md). General Web Search, direct connections and third-party tools remain off. The token is passed only to the existing local router; the agent process receives no token. With official sources enabled, a missing token disables CourtListener only, and the automatic workflow can still retrieve approved official law. The separate manual lookup always requires a token. No extra model downloads beyond the existing three models and no new public port or database migration are introduced.
 
-After restarting, refresh the model selector. If `langgraph-legal-motion` is missing, check the deployed image, all four settings, PostgreSQL/LangGraph health, and model-access settings. The manual `legal-authority-lookup` remains separate; `langgraph-evidence` remains local-only and never triggers public case searches. Keep `TASK_MODEL_EXTERNAL=nemotron`.
+After restarting, refresh the model selector. If `langgraph-legal-motion` is missing, check the deployed image, the three enable flags plus either a valid token or official-source opt-in, PostgreSQL/LangGraph health, and model-access settings. The manual `legal-authority-lookup` remains separate; `langgraph-evidence` remains local-only and never triggers public case searches. Keep `TASK_MODEL_EXTERNAL=nemotron`.
 
 ## Use
 
@@ -48,7 +48,7 @@ Offline synthetic tests (no provider account or GPU):
 
 The second test needs the installed isolated LangGraph environment; both are CI gates. The build must succeed before redeployment. On the live pod:
 
-1. Verify all existing aliases and privacy settings; the new selector is visible only with opt-in, configured legal token, and healthy LangGraph.
+1. Verify all existing aliases and privacy settings; the new selector is visible only with opt-in, either a configured legal token or official-source opt-in, and healthy LangGraph.
 2. Use the synthetic prompt above (not real private case details). Confirm actual public opinion links, exact excerpts, reviewer notes, matched reporter citations, and clearly unresolved pinpoint/treatment status.
 3. Validate a real public opinion against the official court source and independently check adverse treatment. Test no-result, missing token, blocked unsafe plans, exhausted rate limits, and broad/overlong input. Any invalid source claim should stop or remain explicitly unverified.
 4. Review private operational logs for errors without exposing keys or source material. Test one real claim at a time only after synthetic acceptance.

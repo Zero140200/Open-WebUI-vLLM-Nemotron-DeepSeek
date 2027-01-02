@@ -33,7 +33,7 @@ ENV = {"ENABLE_LEGAL_RESEARCH": "true", "ENABLE_LEGAL_MOTION": "true",
        "COURTLISTENER_API_TOKEN": "fixture-token", "ENABLE_LANGGRAPH": "true", "APP_DB": "postgresql"}
 
 
-def provider_handler(calls, *, detail=DETAIL, match=MATCH, row=ROW):
+def provider_handler(calls, *, detail=DETAIL, match=MATCH, row=ROW, expected_court="fladistctapp"):
     def handler(req):
         calls.append(req)
         assert req.url.scheme == "https" and req.url.host == "www.courtlistener.com"
@@ -42,7 +42,7 @@ def provider_handler(calls, *, detail=DETAIL, match=MATCH, row=ROW):
             assert req.method == "GET" and not req.content
             q = req.url.params["q"]
             if q == legal.TOPICS["digital-search"]:
-                assert req.url.params["court"] == "fladistctapp"
+                assert req.url.params["court"] == expected_court
                 return httpx.Response(200, json={"results": [row]})
             assert q == "cites:(123) AND (overruled OR abrogated OR distinguished OR limited OR superseded OR receded)"
             return httpx.Response(200, json={"results": []})
@@ -146,6 +146,22 @@ class RouterTests(unittest.TestCase):
         with patch.dict(os.environ, dict(ENV, COURTLISTENER_API_TOKEN="")), TestClient(router.app) as client:
             self.assertEqual(client.get("/v1/models/" + motion.ALIAS, headers=AUTH).status_code, 404)
             self.assertEqual(client.post(motion.GATEWAY, headers=AUTH, json=PLAN).status_code, 503)
+
+    def test_official_sources_allow_tokenless_motion_but_not_manual_lookup(self):
+        with patch.dict(os.environ, dict(ENV, COURTLISTENER_API_TOKEN="", ENABLE_OFFICIAL_LEGAL_SOURCES="true")), \
+             patch.object(router, "agent_available", new_callable=AsyncMock, return_value=True), \
+             patch.object(motion, "research", new_callable=AsyncMock, return_value={"authorities": []}) as research, \
+             TestClient(router.app) as client:
+            ids = {m["id"] for m in client.get("/v1/models", headers=AUTH).json()["data"]}
+            self.assertIn(motion.ALIAS, ids)
+            self.assertNotIn(legal.ALIAS, ids)
+            self.assertEqual(client.post(motion.GATEWAY, json=PLAN).status_code, 401)
+            self.assertEqual(client.post(motion.GATEWAY, headers=AUTH, json=PLAN).status_code, 200)
+            research.assert_awaited_once_with(PLAN, None)
+            for flag in ("ENABLE_LEGAL_MOTION", "ENABLE_LEGAL_RESEARCH"):
+                with patch.dict(os.environ, {flag: "false"}):
+                    self.assertEqual(client.post(motion.GATEWAY, headers=AUTH, json=PLAN).status_code, 503)
+                    self.assertEqual(client.get("/v1/models/" + motion.ALIAS, headers=AUTH).status_code, 404)
 
 
 if __name__ == "__main__":

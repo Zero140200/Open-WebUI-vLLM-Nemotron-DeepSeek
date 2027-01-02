@@ -26,6 +26,7 @@ MAX_PER_SEARCH = 2
 MAX_EXCERPT = 4200
 GATEWAY_TIMEOUT = 540
 OFFICIAL_TIMEOUT = 210
+COURTLISTENER_TIMEOUT = 270
 # Additional fixed topics are exclusively used by the automatic workflow.
 TOPICS = dict(legal.TOPICS, **{
     "digital-acquisition": '("cell phone" OR cellphone OR "digital evidence") AND ("forensic extraction" OR "forensic search" OR "search warrant")',
@@ -188,7 +189,7 @@ async def get_opinion(opinion_id, cluster, token, *, transport=None):
     async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5), trust_env=False,
                                  follow_redirects=False, transport=transport) as client:
         async with client.stream("GET", url, params={
-            "fields": "id,cluster,type,html_with_citations,plain_text,extracted_by_ocr"
+            "fields": "id,cluster,type,html_with_citations,plain_text,extracted_by_ocr,download_url"
         }, headers={"Authorization": f"Token {token}", "Accept": "application/json",
                     "User-Agent": "Private-Legal-Discovery/1.0"}) as response:
             if response.status_code != 200 or "application/json" not in response.headers.get("content-type", "").lower():
@@ -254,11 +255,8 @@ async def verify_citations(meta, token, *, transport=None):
     return verified
 
 
-async def research(plan, token, *, transport=None):
-    """All-or-nothing plan validation; bounded provider calls, fixed destination."""
-    plan = validate_plan(plan)
-    result = {"retrieved_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-              "searches": [], "authorities": []}
+async def courtlistener_research(plan, token, result, *, transport=None):
+    """Populate the shared result with completed, citation-matched public records."""
     seen = set()
     for query in plan["searches"]:
         topic, court = query["topic"], query["court"]
@@ -316,7 +314,9 @@ async def research(plan, token, *, transport=None):
                              full_text_in_model=complete, passages=passages,
                              treatment_status="not comprehensively verified", treatment_leads=[])
             if official_legal.enabled():
-                authority["download_url"] = official_legal.opinion_url(candidate.get("download_url"))
+                # Prefer the verified opinion-detail record. A search result may omit the URL.
+                authority["download_url"] = (official_legal.opinion_url(body.get("download_url"))
+                                             or official_legal.opinion_url(candidate.get("download_url")))
             # Bounded citation graph search: these are possible adverse-treatment leads,
             # not a citator verdict. The ID comes from the public provider, not the model.
             try:
@@ -329,7 +329,34 @@ async def research(plan, token, *, transport=None):
                 authority["treatment_status"] = "citing-case search unavailable; current validity unverified"
             result["authorities"].append(authority)
             report["retrieved"] += 1
-    if official_legal.enabled():
+
+
+async def research(plan, token, *, transport=None):
+    """Validate before any request; independently bound the two source phases."""
+    plan = validate_plan(plan)
+    official_enabled = official_legal.enabled()
+    result = {"retrieved_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+              "searches": [], "authorities": []}
+    if not token and not official_enabled:
+        raise legal.LookupError("Public legal research is unavailable.", 503)
+    if token:
+        try:
+            await asyncio.wait_for(courtlistener_research(plan, token, result, transport=transport),
+                                   timeout=COURTLISTENER_TIMEOUT)
+        except asyncio.TimeoutError:
+            if not official_enabled:
+                raise
+            for report in result["searches"]:
+                report["status"] += "; CourtListener phase timed out (partial results retained)"
+    # Report each requested pair even when no CourtListener token was configured
+    # or the first phase exhausted its time budget. No unauthenticated API calls.
+    completed = {(x["topic"], x["court"]) for x in result["searches"]}
+    for query in plan["searches"]:
+        if (query["topic"], query["court"]) not in completed:
+            result["searches"].append(dict(query, leads=[], retrieved=0,
+                status="CourtListener not configured; official sources only" if not token else
+                       "CourtListener phase timed out before search; official sources checked separately"))
+    if official_enabled:
         official = {"authorities": [], "coverage": [], "comparisons": [], "verified_opinions": {}}
         try:
             await asyncio.wait_for(official_legal.research(plan, TOPICS, result["authorities"],
@@ -433,6 +460,8 @@ def render_draft(draft, report, accepted):
                   f"- Normalized opinion SHA-256: `{source['text_sha256']}`"]
         if source.get("artifact_sha256"):
             lines.append(f"- Public PDF byte SHA-256: `{source['artifact_sha256']}`")
+        if source.get("official_pdf_text_sha256"):
+            lines.append(f"- Official PDF normalized full-text SHA-256 (separate from principal opinion): `{source['official_pdf_text_sha256']}`")
         for lead in source["treatment_leads"]:
             lines.append(f"  - Possible treatment lead (unreviewed): [{lead['name']}]({lead['url']})")
     if not accepted:

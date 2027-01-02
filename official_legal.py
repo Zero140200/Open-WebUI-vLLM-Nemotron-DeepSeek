@@ -663,14 +663,20 @@ async def research(plan, topics, courtlistener_sources, *, transport=None, pdf_r
         result = await guard_pdf(url)
         if result and matched_public_opinion(source, result[0]):
             pages, digest = result
-            passages, indices = page_passages(pages, topics[source["topic"]])
-            if passages:
-                output["verified_opinions"][source["id"]] = {
-                    "official_url": url, "artifact_sha256": digest, "passages": passages,
-                    "passage_pages": indices, "full_text_in_model": False,
-                    "text_sha256": hashlib.sha256(normalize(" ".join(pages)).encode()).hexdigest(),
-                }
-                note(url, "official opinion retrieved; long-text overlap with discovery source")
+            # The official PDF may bundle a syllabus, concurrences and dissents.
+            # Never replace the provider's principal-opinion passages with ranked
+            # text from that bundle. Map a page only if the entire original
+            # passage occurs verbatim on exactly one physical page.
+            normalized_pages = [normalize(p) for p in pages]
+            indices = []
+            for passage in source["passages"]:
+                matches = [i for i, page in enumerate(normalized_pages, 1) if normalize(passage) in page]
+                indices.append(matches[0] if len(matches) == 1 else None)
+            output["verified_opinions"][source["id"]] = {
+                "official_url": url, "artifact_sha256": digest, "passage_pages": indices,
+                "official_pdf_text_sha256": hashlib.sha256(normalize(" ".join(pages)).encode()).hexdigest(),
+            }
+            note(url, "official opinion retrieved; principal-opinion text preserved; exact full-passage PDF page matches only")
         else:
             note(url, "official opinion unavailable or text overlap not established")
 

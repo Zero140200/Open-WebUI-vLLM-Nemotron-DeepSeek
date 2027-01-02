@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 import legal_research
 import legal_motion
+import official_legal
 
 log = logging.getLogger("uvicorn.error")
 PROFILES = {
@@ -234,8 +235,13 @@ async def agent_available(*, motion=False):
         return False
 
 
+def motion_research_available(token):
+    return (legal_motion.enabled() and os.getenv("ENABLE_LEGAL_RESEARCH", "false").lower() == "true"
+            and bool(token or official_legal.enabled()))
+
+
 async def motion_available():
-    return bool(legal_motion.enabled() and legal_research.configured_token()
+    return bool(motion_research_available(legal_research.configured_token())
                 and await agent_available(motion=True))
 
 
@@ -316,7 +322,7 @@ async def legal_motion_gateway(request: Request):
     if not authorized(request):
         return error("Unauthorized", 401)
     token = legal_research.configured_token()
-    if not legal_motion.enabled() or not token:
+    if not motion_research_available(token):
         return error("Legal-motion research is disabled or unavailable.", 503)
     try:
         if len(await request.body()) > 2048:

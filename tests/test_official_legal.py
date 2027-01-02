@@ -151,5 +151,59 @@ class OfficialTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(a["id"].startswith("A") for a in output["authorities"]))
         self.assertTrue(output["official_coverage"])
 
+    async def test_official_only_without_provider_token(self):
+        calls = []
+        with patch.dict(os.environ, {official.FLAG: "true"}):
+            result = await motion.research(PLAN, None, transport=httpx.MockTransport(handler(calls)))
+        self.assertTrue(result["authorities"])
+        self.assertIn("not configured", result["searches"][0]["status"])
+        self.assertTrue(all("courtlistener" not in url for url in calls))
+        with patch.dict(os.environ, {official.FLAG: "false"}):
+            with self.assertRaises(motion.legal.LookupError):
+                await motion.research(PLAN, None, transport=httpx.MockTransport(lambda req: self.fail("unexpected request")))
+
+    async def test_courtlistener_timeout_preserves_official_phase(self):
+        calls = []
+        async def mixed(req):
+            if req.url.host == "www.courtlistener.com":
+                await asyncio.sleep(10)
+            return handler(calls)(req)
+        with patch.dict(os.environ, {official.FLAG: "true"}), patch.object(motion, "COURTLISTENER_TIMEOUT", 0.01):
+            result = await motion.research(PLAN, "fixture-token", transport=httpx.MockTransport(mixed))
+        self.assertIn("timed out", result["searches"][0]["status"])
+        self.assertTrue(result["authorities"])
+        self.assertIn(PDF, calls)
+
+    async def test_official_pdf_match_never_replaces_principal_opinion(self):
+        # The opinion detail, rather than search result, supplies the public PDF.
+        from test_legal_motion import ROW, DETAIL, provider_handler
+        source_text = CASE_QUOTE + " The provider labels this as the principal opinion."
+        row = dict(ROW, opinions=[{"id": 123, "type": "lead-opinion"}])
+        detail = dict(DETAIL, html_with_citations=f"<p>{source_text}</p>", download_url=PDF)
+        calls = []
+        provider_calls = []
+        # Match the test provider's existing fixed digital-search template.
+        plan = {"searches": [{"topic": "digital-search", "court": "florida-fourth"}]}
+        def mixed(req):
+            if req.url.host == "www.courtlistener.com":
+                return provider_handler(provider_calls, detail=detail, row=row, expected_court="fladistctapp4")(req)
+            if str(req.url) == PDF:
+                return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=pdf_bytes([
+                    source_text, "Dissent: digital evidence forensic search search warrant forensic extraction cell phone. " * 3]))
+            if str(req.url) in (official.SENATE, official.BAR, official.RULE_AMENDMENTS):
+                return httpx.Response(503)
+            return handler(calls)(req)
+        with patch.dict(os.environ, {official.FLAG: "true"}):
+            result = await motion.research(plan, "fixture-token", transport=httpx.MockTransport(mixed))
+        original = result["authorities"][0]
+        self.assertEqual(original["passages"], [source_text])
+        self.assertEqual(original["official_url"], PDF)
+        self.assertEqual(original["passage_pages"], [1])
+        self.assertIn("official_pdf_text_sha256", original)
+        self.assertNotEqual(original["text_sha256"], original["official_pdf_text_sha256"])
+        self.assertNotIn("Dissent:", " ".join(original["passages"]))
+        self.assertIn("download_url", provider_calls[1].url.params["fields"])
+
+
 if __name__ == "__main__":
     unittest.main()
