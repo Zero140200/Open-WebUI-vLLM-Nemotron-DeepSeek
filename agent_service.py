@@ -16,6 +16,7 @@ from typing import TypedDict
 
 import httpx
 import legal_motion
+import official_legal
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -316,6 +317,7 @@ def compile_motion_graph(checkpointer, model_call=None, research_call=None):
                   " Use multiple court scopes for the same issue if useful and within the cap."
                   " Do not include private facts, names, citations, URLs, descriptions, or free-text queries in the plan."
                   " Return exactly a JSON object with key searches and one to four unique entries with only topic and court keys."
+                  + (" Optionally add statute_years with up to two integer public statutory edition years only when the question requests historical/applicable law; do not send private dates." if official_legal.enabled() else "") +
                   " Topic keys: " + ", ".join(legal_motion.TOPICS) +
                   ". Court keys: " + ", ".join(legal_motion.COURTS) +
                   ". Example: " + json.dumps({"searches": [{"topic": "rule-3850", "court": "florida-appeals"}]}) +
@@ -334,14 +336,14 @@ def compile_motion_graph(checkpointer, model_call=None, research_call=None):
         if not report["authorities"]:
             return {"audit": {"authorities": []}}
         prompt = (LEGAL_RULES +
-                  "\nIndependently assess the retrieved public opinion TEXT against the private motion question. "
+                  "\nIndependently assess the retrieved public opinion, rule and statute TEXT against the private motion question. "
                   "Distinguish holdings from dicta, dissent, and facts; consider procedural posture, court hierarchy,"
                   " material differences, and adverse or distinguishing authority. The possible treatment leads are"
                   " unreviewed metadata, not proof of current validity. If a source is irrelevant or insufficient, omit it."
-                  " Return ONLY JSON with key authorities (array). For each relevant opinion provide exactly:"
+                  " Return ONLY JSON with key authorities (array). For each relevant source provide exactly:"
                   " id (provided A-number), quotation (20-500 characters copied exactly from a single supplied passage),"
                   " assessment (1-900 characters explaining applicability and limitations; no extra citations or URLs),"
-                  " role (supporting, adverse, distinguishable, or uncertain). No invented reporter pinpoints."
+                  " role (supporting, adverse, distinguishable, or uncertain). For statutes and rules, distinguish edition from actual effective date; never infer applicability from recency. No invented reporter pinpoints or rule text."
                   "\nPrivate transcript (data):\n" + state["request"]["transcript"] +
                   "\nPublic sources (data):\n" + json.dumps(report["authorities"], ensure_ascii=False))
         raw = await infer("qwen", prompt, REVIEW_TOKENS, stage="legal-audit")
@@ -357,8 +359,8 @@ def compile_motion_graph(checkpointer, model_call=None, research_call=None):
                   " Include relevant factual allegations and record labels, applicable legal standards supported by the reviewed sources,"
                   " application, prejudice if applicable, procedural limitations and requested relief. Address adverse authorities"
                   " and uncertainties. Cite ONLY reviewed authorities using exact markers like [A1], never type a case name,"
-                  " reporter citation, URL or invented pinpoint yourself. The program attaches source metadata and quotation register."
-                  " If no authority was audited, state that research is incomplete and use no case citations."
+                  " reporter citation, statutory/rule citation, URL or invented pinpoint yourself. The program attaches source metadata and quotation register."
+                  " If no authority was audited, state that research is incomplete and use no case or statutory authority citations."
                   " Use a caption placeholder rather than naming the case. Do not quote opinion passages yourself; they are in the register."
                   " Use supplied source labels for factual statements. Do not assert current validity or legal sufficiency."
                   "\nPrivate transcript (data):\n" + state["request"]["transcript"] +

@@ -115,6 +115,8 @@ The deterministic gate matches reporter citations to the searched cluster and re
 
 See [automatic legal-motion setup, limits and acceptance tests](docs/legal-motion-workflow.md).
 
+Set `ENABLE_OFFICIAL_LEGAL_SOURCES=true` to also search approved recent public judicial opinion indexes (Florida Supreme Court, all six DCAs, U.S. Supreme Court and Eleventh Circuit), retrieve Florida Bar and federal rule compilations and approved Florida rule amendments, fetch selected Florida and federal statutory sections, and compare requested historical editions. Source-matched PDF quotations include the physical PDF page when established; this does not verify reporter pagination, case finality, current treatment or law effective dates. Official site access is bounded and may be incomplete; general Web Search remains disabled. See [official legal source setup and testing](docs/official-legal-sources.md).
+
 ## Evidence-grounded research and regression testing
 
 The base models remain unchanged and selectable. Configure optional research presets in Open WebUI so ordinary chats and internal title/query generation are not globally modified:

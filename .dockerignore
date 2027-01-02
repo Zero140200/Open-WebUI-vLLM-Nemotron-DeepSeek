@@ -16,3 +16,6 @@
 !evaluations/
 !evaluations/cases.json
 !evaluations/run.py
+!legal_motion.py
+!official_legal.py
+!legal_pdf_worker.py

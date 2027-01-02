@@ -16,6 +16,7 @@ from html.parser import HTMLParser
 
 import httpx
 import legal_research as legal
+import official_legal
 
 ALIAS = "langgraph-legal-motion"
 GATEWAY = "/internal/legal-motion/research"
@@ -23,7 +24,8 @@ MAX_SEARCHES = 4
 MAX_AUTHORITIES = 6
 MAX_PER_SEARCH = 2
 MAX_EXCERPT = 4200
-GATEWAY_TIMEOUT = 300
+GATEWAY_TIMEOUT = 540
+OFFICIAL_TIMEOUT = 210
 # Additional fixed topics are exclusively used by the automatic workflow.
 TOPICS = dict(legal.TOPICS, **{
     "digital-acquisition": '("cell phone" OR cellphone OR "digital evidence") AND ("forensic extraction" OR "forensic search" OR "search warrant")',
@@ -32,12 +34,16 @@ TOPICS = dict(legal.TOPICS, **{
     "charging-notice": '("amended information" OR "charging document") AND (notice OR prejudice OR variance)',
     "prosecutorial-misconduct": '"prosecutorial misconduct" AND (prejudice OR due process)',
     "sufficiency": '("sufficiency of the evidence" OR "judgment of acquittal") AND ("criminal" OR "conviction")',
+    "human-trafficking": '"human trafficking" AND ("elements" OR "commercial sexual activity")',
+    "sex-offense-elements": '("lewd or lascivious" OR "lewd and lascivious") AND ("elements" OR "sufficiency")',
+    "motion-property": '("return of property" OR "seized property") AND ("criminal" OR "search warrant")',
     "cumulative-prejudice": '("cumulative error" OR "cumulative prejudice") AND ("ineffective assistance" OR "postconviction")',
 })
-COURTS = legal.COURTS
+COURTS = dict(legal.COURTS, **{key: "fladistctapp" for key in official_legal.DCA_KEYS if key not in legal.COURTS})
 PRIMARY_TYPES = {"combined-opinion", "unanimous-opinion", "lead-opinion", "plurality-opinion", "on-the-merits"}
 AUTHORITY_MARK = re.compile(r"\[A([1-9][0-9]*)\]")
 RAW_CITATION = re.compile(r"\b\d{1,4}\s+(?:U\.\s*S\.|S\.\s*Ct\.|F\.\s*(?:[234]d|4th|Supp\.(?:\s*[23]d)?)|So\.\s*[23]d)\s*\d+", re.I)
+RAW_STATUTE = re.compile(r"\b(?:Fla\.\s*Stat\.|\d+\s+U\.\s*S\.\s*C\.\s*§|Fla\.\s*R\.\s*(?:Crim|App)\.\s*P\.)", re.I)
 RAW_CASE_NAME = re.compile(r"\b[A-Z][A-Za-z.'’\-]+\s+(?:v\.|vs\.)\s+[A-Z][A-Za-z.'’\-]+")
 RAW_URL = re.compile(r"(?i)https?://|www\.|<\s*(?:img|iframe|a|script)\b|!\[")
 
@@ -62,7 +68,7 @@ def strict_json(text):
 
 def validate_plan(value):
     # Reject rather than sanitize: arbitrary queries, facts, names and URLs are forbidden.
-    if not isinstance(value, dict) or set(value) != {"searches"}:
+    if not isinstance(value, dict) or "searches" not in value or set(value) - ({"searches", "statute_years"} if official_legal.enabled() else {"searches"}):
         raise ValueError("Research plan must contain only searches.")
     searches = value["searches"]
     if not isinstance(searches, list) or not 1 <= len(searches) <= MAX_SEARCHES:
@@ -76,7 +82,15 @@ def validate_plan(value):
         if item in clean:
             raise ValueError("Duplicate legal search.")
         clean.append({"topic": item["topic"], "court": item["court"]})
-    return {"searches": clean}
+    result = {"searches": clean}
+    if "statute_years" in value:
+        years = value["statute_years"]
+        if (not isinstance(years, list) or len(years) > 2
+                or any(type(y) is not int or not official_legal.FISCAL_YEAR_MIN <= y <= dt.date.today().year for y in years)
+                or len(set(years)) != len(years)):
+            raise ValueError("Select at most two valid public statutory edition years.")
+        result["statute_years"] = years
+    return result
 
 
 class PlainOpinion(HTMLParser):
@@ -249,8 +263,16 @@ async def research(plan, token, *, transport=None):
     for query in plan["searches"]:
         topic, court = query["topic"], query["court"]
         # A court filter is a discovery aid, not a binding-status determination.
-        data = await legal.fetch_cases(legal.Lookup(TOPICS[topic], court), token, transport=transport)
-        report = dict(query, status="searched", leads=[], retrieved=0)
+        provider_court = court if court in legal.COURTS else "florida-appeals"
+        try:
+            data = await legal.fetch_cases(legal.Lookup(TOPICS[topic], provider_court), token, transport=transport)
+            status = "searched" if provider_court == court else "searched Florida DCA parent"
+        except legal.LookupError:
+            if not official_legal.enabled():
+                raise
+            data = {"results": []}
+            status = "CourtListener unavailable; official sources checked separately"
+        report = dict(query, status=status, leads=[], retrieved=0)
         attempts = 0
         result["searches"].append(report)
         for row, meta in list(source_rows(data))[:legal.MAX_RESULTS]:
@@ -293,6 +315,8 @@ async def research(plan, token, *, transport=None):
                              text_sha256=hashlib.sha256(full.encode()).hexdigest(),
                              full_text_in_model=complete, passages=passages,
                              treatment_status="not comprehensively verified", treatment_leads=[])
+            if official_legal.enabled():
+                authority["download_url"] = official_legal.opinion_url(candidate.get("download_url"))
             # Bounded citation graph search: these are possible adverse-treatment leads,
             # not a citator verdict. The ID comes from the public provider, not the model.
             try:
@@ -305,6 +329,23 @@ async def research(plan, token, *, transport=None):
                 authority["treatment_status"] = "citing-case search unavailable; current validity unverified"
             result["authorities"].append(authority)
             report["retrieved"] += 1
+    if official_legal.enabled():
+        official = {"authorities": [], "coverage": [], "comparisons": [], "verified_opinions": {}}
+        try:
+            await asyncio.wait_for(official_legal.research(plan, TOPICS, result["authorities"],
+                                    transport=transport, output=official), timeout=OFFICIAL_TIMEOUT)
+        except asyncio.TimeoutError:
+            official["coverage"].append({"status": "Official source phase timed out; partial coverage only."})
+        for source in result["authorities"]:
+            source.pop("download_url", None)
+            found = official["verified_opinions"].get(source["id"])
+            if found:
+                source.update(found)
+        for item in official["authorities"]:
+            item["id"] = f"A{len(result['authorities'])+1}"
+            result["authorities"].append(item)
+        result["official_coverage"] = official["coverage"]
+        result["statute_comparisons"] = official["comparisons"]
     return result
 
 
@@ -327,10 +368,17 @@ def audit_authorities(raw, report):
         quote = " ".join(quote.split())
         if not any(quote in passage for passage in by_id[aid]["passages"]):
             raise ValueError("Authority quotation did not match retrieved opinion text.")
-        if RAW_URL.search(assessment) or RAW_CITATION.search(assessment):
+        if RAW_URL.search(assessment) or RAW_CITATION.search(assessment) or RAW_STATUTE.search(assessment):
             raise ValueError("Unverified citation or URL in authority review.")
         used.add(aid)
-        accepted.append(dict(id=aid, quotation=quote, assessment=assessment, role=role))
+        entry = dict(id=aid, quotation=quote, assessment=assessment, role=role)
+        source = by_id[aid]
+        page_map = source.get("passage_pages", [])
+        matched_pages = {page for passage, page in zip(source["passages"], page_map)
+                         if quote in passage and type(page) is int and page > 0}
+        if len(matched_pages) == 1:
+            entry["pdf_page"] = matched_pages.pop()
+        accepted.append(entry)
     return accepted
 
 
@@ -342,7 +390,7 @@ def render_draft(draft, report, accepted):
     """Deterministic output: only reviewed source IDs may become legal citations."""
     reviewed = {a["id"]: a for a in accepted}
     sources = {a["id"]: a for a in report["authorities"]}
-    if not isinstance(draft, str) or not draft.strip() or RAW_CITATION.search(draft) or RAW_CASE_NAME.search(draft) or RAW_URL.search(draft):
+    if not isinstance(draft, str) or not draft.strip() or RAW_CITATION.search(draft) or RAW_STATUTE.search(draft) or RAW_CASE_NAME.search(draft) or RAW_URL.search(draft):
         raise ValueError("Draft includes a raw case citation, case name, URL, or invalid content.")
     markers = {f"A{i}" for i in AUTHORITY_MARK.findall(draft)}
     if not markers <= reviewed.keys() or (reviewed and not markers):
@@ -352,7 +400,15 @@ def render_draft(draft, report, accepted):
     def attach_citation(match):
         source = sources["A" + match.group(1)]
         refs = "; ".join(source["citations"]) or "reporter citation unavailable"
-        return f"({source['name']}, {refs} [{source['id']}]; pinpoint pending)"
+        reviewed_item = reviewed[source["id"]]
+        pdf_page = reviewed_item.get("pdf_page")
+        if source.get("source_kind") == "official-statute":
+            pinpoint = "edition/effective date review pending"
+        elif pdf_page:
+            pinpoint = f"source PDF page {pdf_page}; reporter pinpoint/effective status pending"
+        else:
+            pinpoint = "pinpoint pending"
+        return f"({source['name']}, {refs} [{source['id']}]; {pinpoint})"
     draft = AUTHORITY_MARK.sub(attach_citation, draft)
     lines = ["# Provisional motion draft — NOT filing-ready",
              "Automated research is bounded; no conclusion about current validity or binding status. "
@@ -362,21 +418,39 @@ def render_draft(draft, report, accepted):
         source = sources[item["id"]]
         refs = "; ".join(source["citations"]) or "Reporter citation unavailable"
         lines += [f"**[{item['id']}] {source['name']} — {refs} ({source['court']}, {source['date']})**",
-                  f"- [Public opinion]({source['url']}) | provider status: {source['status']} | type: {source['opinion_type']}",
+                  f"- [Public source]({source['url']}) | publisher/provider status: {source['status']} | type: {source['opinion_type']}",
                   f"- Review role: {item['role']}; locally assessed: {safe_markdown(item['assessment'])}",
                   f"- Source-matched text: {safe_markdown(item['quotation'])}",
-                  "- Reporter citation: matched to public cluster by citation lookup; reporter pinpoint: UNVERIFIED (normalized opinion text is not page-number verification).",
+                  ("- Citation basis: official publisher text; reporter citation/finality or law effective date is not independently verified."
+                   if source.get("source_kind", "").startswith("official-")
+                   else "- Reporter citation: matched to public cluster by citation lookup; reporter pinpoint: UNVERIFIED (PDF page is not reporter pagination)."),
+                  (f"- Source PDF page (machine-matched quotation): {item['pdf_page']}." if item.get("pdf_page")
+                   else "- Exact source PDF page not established; review original."),
+                  (f"- [Official opinion copy with long-text overlap]({source['official_url']})" if source.get("official_url")
+                   else "- No separate official-opinion match recorded." if not source.get("source_kind") else "- Official publisher source listed above."),
                   f"- Treatment: {source['treatment_status']}.",
                   f"- Text supplied to reviewers: {'complete' if source['full_text_in_model'] else 'selected excerpts'}; OCR flag: {source['ocr']}.",
                   f"- Normalized opinion SHA-256: `{source['text_sha256']}`"]
+        if source.get("artifact_sha256"):
+            lines.append(f"- Public PDF byte SHA-256: `{source['artifact_sha256']}`")
         for lead in source["treatment_leads"]:
             lines.append(f"  - Possible treatment lead (unreviewed): [{lead['name']}]({lead['url']})")
     if not accepted:
         lines.append("No authority passed local source validation. Do not cite unverified cases.")
     lines += ["\n## Research coverage", f"Retrieved UTC: {report['retrieved_utc']}"]
     for search in report["searches"]:
-        lines.append(f"- {search['topic']} / {search['court']}: {search['retrieved']} citation-matched opinions; {len(search['leads'])} metadata leads.")
+        lines.append(f"- {search['topic']} / {search['court']}: {search['retrieved']} citation-matched opinions; {len(search['leads'])} metadata leads; {search.get('status', 'searched')}.")
         for lead in search["leads"]:
             lines.append(f"  - [{lead['name']}]({lead['url']}) — discovery lead only")
+    if "official_coverage" in report:
+        lines.append("## Official-source research coverage")
+        for row in report["official_coverage"]:
+            link = row.get("url")
+            display = f"[Official source]({link})" if official_legal.allowed_url(link) else "Official source phase"
+            counts = (f"; {row['indexed']} linked PDFs, {row['text_examined']} examined, {row['matched']} topic matches"
+                      if "indexed" in row else "")
+            lines.append(f"- {display}: {row['status']}{counts}.")
+        for comp in report.get("statute_comparisons", []):
+            lines.append(f"- Florida Statutes § {comp['section']}, editions {', '.join(map(str, comp['editions']))}: {comp['result']}.")
     lines.append("Search coverage is incomplete; a missing result does not establish that no authority exists. Florida DCA parent tagging may omit district-specific detail.")
     return "\n\n".join(lines)
