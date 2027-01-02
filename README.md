@@ -105,6 +105,16 @@ Select the lookup alias in a new, empty chat and type `PUBLIC LEGAL CATALOG` to 
 
 See [public legal authority setup and testing](docs/legal-authority-lookup.md) for configuration, command examples, privacy limits and rollback. The integration is disabled by default and does not activate general Web Search or automatically send case files, prompts, system text, chat history, or generated legal queries to any provider.
 
+## Automated legal-motion research (optional)
+
+The dedicated `langgraph-legal-motion` selector couples private evidence retrieval with a bounded public case-law search. It does not replace the existing `langgraph-evidence` or manual lookup aliases. Enable all three settings in the private RunPod environment: `ENABLE_LANGGRAPH=true`, `ENABLE_LEGAL_RESEARCH=true`, `ENABLE_LEGAL_MOTION=true`, and supply the private `COURTLISTENER_API_TOKEN` (PostgreSQL is required). General Web Search and third-party tools remain disabled.
+
+The graph uses Nemotron for local issue classification, a restricted router for public CourtListener search, opinion retrieval, citation lookup and possible treatment leads, Qwen for local relevance/quotation review, and DeepSeek for provisional motion drafting. Only fixed public topic/court selections and provider-returned public opinion identifiers/reporter citations are sent to CourtListener; the transcript, case facts, documents, generated free-text queries and draft stay local. Topic choices may reveal legal interests to the provider. The router alone holds the provider token.
+
+The deterministic gate matches reporter citations to the searched cluster and requires exact normalized source quotations before attaching case citations to a draft. It does not verify reporter-page pinpoints, legal applicability, all negative treatment, or filing sufficiency; the output is expressly NOT filing-ready. Search results and possible treatment leads, including those not promoted to the cited register, remain visible. Use a focused claim or motion section at a time; this workflow does not scan an entire case file, comprehensively research all claims, or automatically file any document.
+
+See [automatic legal-motion setup, limits and acceptance tests](docs/legal-motion-workflow.md).
+
 ## Evidence-grounded research and regression testing
 
 The base models remain unchanged and selectable. Configure optional research presets in Open WebUI so ordinary chats and internal title/query generation are not globally modified:

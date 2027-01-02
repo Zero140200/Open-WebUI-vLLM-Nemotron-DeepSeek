@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 import legal_research
+import legal_motion
 
 log = logging.getLogger("uvicorn.error")
 PROFILES = {
@@ -29,6 +30,7 @@ if DEFAULT not in PROFILES:
 ALIASES = [DEFAULT] + [alias for alias in PROFILES if alias != DEFAULT]
 AGENT_ALIAS = "langgraph-evidence"
 LEGAL_ALIAS = legal_research.ALIAS
+MOTION_ALIAS = legal_motion.ALIAS
 LEGAL_LOOKUP_LOCK = asyncio.Lock()
 AGENT_UPSTREAM = "http://127.0.0.1:8002"
 AGENT_HTTP_TIMEOUT = int(os.getenv("AGENT_WORKFLOW_TIMEOUT", "6600")) + 60
@@ -214,25 +216,34 @@ def model_card(alias):
     length = (2048 if alias == LEGAL_ALIAS else
               min(int(setting(model, "MODEL_CONTEXT", str(CONTEXT)))
                   for model in ("deepseek", "nemotron")) if alias == AGENT_ALIAS
-              else int(setting(alias, "MODEL_CONTEXT", str(CONTEXT))))
+              else min(int(setting(model, "MODEL_CONTEXT", str(CONTEXT))) for model in PROFILES)
+              if alias == MOTION_ALIAS else int(setting(alias, "MODEL_CONTEXT", str(CONTEXT))))
     return {"id": alias, "object": "model", "created": 0, "owned_by": "local",
             "root": alias, "max_model_len": length}
 
 
-async def agent_available():
+async def agent_available(*, motion=False):
     if os.getenv("ENABLE_LANGGRAPH", "true").lower() != "true" or os.getenv("APP_DB", "postgresql") != "postgresql":
         return False
     try:
         async with httpx.AsyncClient(timeout=1, trust_env=False) as client:
             response = await client.get(AGENT_UPSTREAM + "/health")
-            return response.is_success and response.json().get("workflow") == AGENT_ALIAS
+            return (response.is_success and response.json().get("workflow") == AGENT_ALIAS
+                    and (not motion or response.json().get("legal_motion") is True))
     except (httpx.HTTPError, ValueError, AttributeError):
         return False
+
+
+async def motion_available():
+    return bool(legal_motion.enabled() and legal_research.configured_token()
+                and await agent_available(motion=True))
 
 
 async def proxy_agent(data):
     # No GPU lock here: the graph calls this router with direct base aliases.
     # Holding LOCK across the workflow would deadlock its own inference calls.
+    if data.get("model") == MOTION_ALIAS and not await motion_available():
+        return error("Legal-motion research is disabled or unavailable.", 503)
     if not await agent_available():
         return error("LangGraph is not ready. Check container logs or select a base model.", 503)
     client = httpx.AsyncClient(timeout=httpx.Timeout(AGENT_HTTP_TIMEOUT, connect=10), trust_env=False)
@@ -298,6 +309,35 @@ async def public_legal_lookup(data):
                                        "finish_reason": "stop"}]))
 
 
+@app.post(legal_motion.GATEWAY)
+async def legal_motion_gateway(request: Request):
+    # This route is private, loopback-only and authenticated. The agent never
+    # receives the provider token; the request contains only enumerated keys.
+    if not authorized(request):
+        return error("Unauthorized", 401)
+    token = legal_research.configured_token()
+    if not legal_motion.enabled() or not token:
+        return error("Legal-motion research is disabled or unavailable.", 503)
+    try:
+        if len(await request.body()) > 2048:
+            raise ValueError
+        plan = legal_motion.validate_plan(legal_motion.strict_json((await request.body()).decode("utf-8")))
+    except (ValueError, UnicodeError, TypeError):
+        return error("Invalid restricted legal research plan.", 400)
+    if LEGAL_LOOKUP_LOCK.locked():
+        return error("Another legal lookup is running; retry later.", 429)
+    async with LEGAL_LOOKUP_LOCK:
+        try:
+            result = await asyncio.wait_for(legal_motion.research(plan, token), timeout=legal_motion.GATEWAY_TIMEOUT)
+            return JSONResponse(result)
+        except legal_research.LookupError as exc:
+            return error(str(exc), exc.status)
+        except asyncio.TimeoutError:
+            return error("Legal research timed out; no authority was approved.", 504)
+        except Exception:
+            return error("Legal research failed; no authority was approved.", 502)
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -317,6 +357,8 @@ async def models(request: Request):
     aliases = ALIASES + ([AGENT_ALIAS] if await agent_available() else [])
     if legal_research.configured_token():
         aliases += [LEGAL_ALIAS]
+    if await motion_available():
+        aliases += [MOTION_ALIAS]
     return {"object": "list", "data": [model_card(alias) for alias in aliases]}
 
 
@@ -325,7 +367,8 @@ async def model(alias: str, request: Request):
     if not authorized(request):
         return error("Unauthorized", 401)
     if (alias in PROFILES or (alias == AGENT_ALIAS and await agent_available())
-            or (alias == LEGAL_ALIAS and legal_research.configured_token())):
+            or (alias == LEGAL_ALIAS and legal_research.configured_token())
+            or (alias == MOTION_ALIAS and await motion_available())):
         return model_card(alias)
     return error("Unknown model", 404)
 
@@ -346,7 +389,7 @@ async def completion(request: Request):
         if request.url.path != "/v1/chat/completions":
             return error("Public legal lookup accepts chat completions only", 400)
         return await public_legal_lookup(data)
-    if alias == AGENT_ALIAS:
+    if alias in (AGENT_ALIAS, MOTION_ALIAS):
         if request.url.path != "/v1/chat/completions":
             return error("LangGraph accepts chat completions only", 400)
         return await proxy_agent(data)

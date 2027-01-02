@@ -43,11 +43,11 @@ COPY postgres_service.py /opt/router/postgres_service.py
 COPY start.sh /usr/local/bin/start-stack
 COPY upgrade_guard.py /opt/router/upgrade_guard.py
 COPY model_router.py /opt/router/model_router.py
-COPY legal_research.py /opt/router/legal_research.py
+COPY legal_research.py legal_motion.py /opt/router/
 # Isolate agent dependencies from Open WebUI and vLLM's Python environments.
 COPY agent-requirements.txt /opt/agent-requirements.txt
 RUN python3 -m venv /opt/agent && /opt/agent/bin/pip install --no-cache-dir -r /opt/agent-requirements.txt && /opt/agent/bin/pip check
-COPY agent_service.py /opt/agent-app/agent_service.py
+COPY agent_service.py legal_research.py legal_motion.py /opt/agent-app/
 COPY retrieval_models.py /opt/router/retrieval_models.py
 RUN printf '#!/bin/sh\nexec /opt/webui/bin/python /opt/router/retrieval_models.py "$@"\n' > /usr/local/bin/check-retrieval && chmod 755 /usr/local/bin/check-retrieval
 COPY prompts /opt/evidence/prompts
@@ -57,7 +57,7 @@ RUN chmod 755 /usr/local/bin/start-stack && /opt/webui/bin/python -c "import fas
 ENV DATA_DIR=/workspace/webui HF_HOME=/workspace/huggingface ENABLE_OLLAMA_API=false WEBUI_AUTH=true OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1 ENABLE_PERSISTENT_CONFIG=false VECTOR_DB=qdrant QDRANT_URI=https://127.0.0.1:6333 QDRANT_TLS_DIR=/run/qdrant-stack-tls QDRANT_PREFER_GRPC=false QDRANT_ON_DISK=true ENABLE_QDRANT_MULTITENANCY_MODE=true QDRANT_TIMEOUT=60 APP_DB=postgresql MODEL_CONTEXT=32768 TASK_MODEL_EXTERNAL=nemotron
 # Pinned Open WebUI 0.14.3 accepts these RAG_* config aliases. Keep the WebUI CPU-only.
 ENV RAG_EMBEDDING_ENGINE="" RAG_EMBEDDING_MODEL=BAAI/bge-m3 RAG_EMBEDDING_MODEL_AUTO_UPDATE=false RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE=false RAG_RERANKING_ENGINE="" RAG_RERANKING_MODEL=BAAI/bge-reranker-v2-m3 RAG_RERANKING_MODEL_AUTO_UPDATE=false RAG_RERANKING_MODEL_TRUST_REMOTE_CODE=false ENABLE_RAG_HYBRID_SEARCH=true RAG_TOP_K=10 RAG_TOP_K_RERANKER=5 RAG_EMBEDDING_BATCH_SIZE=4 USE_CUDA_DOCKER=false HF_HUB_DOWNLOAD_TIMEOUT=180
-ENV ENABLE_LEGAL_RESEARCH=false
+ENV ENABLE_LEGAL_RESEARCH=false ENABLE_LEGAL_MOTION=false
 ENV ENABLE_LANGGRAPH=true AGENT_REVIEW_TOKENS=8192 AGENT_FINAL_TOKENS=8192 AGENT_INITIAL_TOKENS=4096 AGENT_MAX_ATTEMPTS=2 AGENT_NEMOTRON_THINKING_TOKENS=2048 AGENT_STAGE_TIMEOUT=3900 AGENT_WORKFLOW_TIMEOUT=6600 AGENT_MAX_INPUT_BYTES=160000
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=1200s CMD (test "$APP_DB" != postgresql || (test -f /run/postgres-stack.ready && pg_isready -q -h 127.0.0.1 -p 5432 -U openwebui -d openwebui)) && (test "$VECTOR_DB" != qdrant || (test -f /run/qdrant-stack.ready && curl -fsS --noproxy 127.0.0.1 --cacert "$QDRANT_TLS_DIR/ca.pem" https://127.0.0.1:6333/readyz)) && curl -fsS http://127.0.0.1:8000/health && curl -fsS http://127.0.0.1:8080/ready || exit 1

@@ -53,6 +53,8 @@ jobs:
           docker run --rm --entrypoint /opt/agent/bin/python stack:ci -c 'import sys; sys.path.insert(0,"/opt/agent-app"); import agent_service; print(agent_service.ALIAS)'
       - name: Test actual LangGraph stage completion parser and retry behavior
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/agent/bin/python stack:ci -B /src/tests/test_agent_completions.py
+      - name: Test automated legal-motion LangGraph with synthetic stages
+        run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/agent/bin/python stack:ci -B /src/tests/test_legal_motion_agent.py
       - name: Verify retrieval dependencies in built image
         run: docker run --rm --entrypoint check-retrieval stack:ci --verify-deps
       - name: Verify bundled evidence evaluation CLI
@@ -61,6 +63,8 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_router.py
       - name: Test restricted public legal lookup and model router
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_legal_research.py
+      - name: Test automated legal-motion privacy, public research and citation validation
+        run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_legal_motion.py
       - name: Verify private CA generation and certificate validation (offline)
         run: docker run --rm -v "$PWD:/src:ro" --entrypoint /opt/webui/bin/python stack:ci -B /src/tests/test_qdrant_tls.py
       - name: Test native Qdrant TLS, adapter, snapshot/restore and WebUI HTTP readiness
